@@ -57,7 +57,8 @@ const A1='11111111-1111-4111-8111-111111111111', G1='22222222-2222-4222-8222-222
 const tables={
   player_game_stats:[{id:'55555555-5555-4555-8555-555555555555',athlete_id:A1,game_id:G1,game_date:'2026-12-10',points:12,assists:3,rebounds:5,steals:1,blocks:0,fouls:2,field_goals_made:5,field_goals_attempted:9,threes_made:2,threes_attempted:4,created_at:'2026-12-10T20:00:00Z'}],
   physical_assessments:[],training_plans:[],competitions:[{id:C1,title:'Copa Santa Força',season:'2026',format:'Pontos corridos',status:'Em andamento',teams:['Santa Força'],created_at:'2026-12-01T00:00:00Z'}],
-  sf_reminders:[{id:'66666666-6666-4666-8666-666666666666',title:'Levar garrafa',kind:'Treinamento',remind_at:new Date().toISOString(),body:'',related:'',athlete_id:null,created_by:U1,created_at:'2026-12-01T00:00:00Z'}],
+  sf_reminders:[{id:'66666666-6666-4666-8666-666666666666',title:'Levar garrafa',kind:'Treinamento',remind_at:new Date().toISOString(),body:'',related:'',athlete_id:null,created_by:U1,created_at:new Date().toISOString()},
+    {id:'77777777-7777-4777-8777-777777777777',title:'Lembrete vencido',kind:'Outro',remind_at:new Date().toISOString(),body:'',related:'',athlete_id:null,created_by:U1,created_at:new Date(Date.now()-25*3600*1000).toISOString()}],
   team_media:[],team_documents:[],game_score_events:[],exercise_library:[{id:'77777777-7777-4777-8777-777777777777',name:'Bandeja dos dois lados'}],
   games:[{id:G1,opponent:'Rival FC',game_date:'2026-12-14',game_time:'19:00',place:'Quadra',home_score:null,away_score:null,competition_id:null,status:'Agendada',current_period:'',live_base_home:null,live_base_away:null}],
 };
@@ -106,6 +107,7 @@ async function clickAction(action,dataset={}){const b={dataset:{sfAction:action,
   window.sfModulesV21.render('reminders');
   assert(content('reminders').includes('Levar garrafa'), 'lembrete da nuvem');
   assert(content('reminders').includes('Para toda a equipe'), 'destino do lembrete');
+  assert(!content('reminders').includes('Lembrete vencido'), 'lembrete some após 24h');
   window.sfModulesV21.render('competitions');
   assert(content('competitions').includes('Copa Santa Força'), 'competição da nuvem');
   assert(content('competitions').includes('Vincular partida'), 'painel de vínculo');
@@ -120,11 +122,11 @@ async function clickAction(action,dataset={}){const b={dataset:{sfAction:action,
   // 3 offline -> fila pendente, depois sincroniza
   online=false;
   await submit('reminder',{title:'Offline teste',kind:'Outro',date:'2026-12-20',time:'10:00',related:'',athleteId:'',body:''});
-  assert.strictEqual(tables.sf_reminders.length,1,'offline NÃO gravou na nuvem');
+  assert.strictEqual(tables.sf_reminders.length,2,'offline NÃO gravou na nuvem');
   assert.strictEqual(window.SF_MODULES_CLOUD.pending(),1,'pendente na fila');
   assert(toasts.some(t=>t.includes('pendente de sincronização')),'toast pendente');
   online=true; await fireWin('online'); await sleep(50);
-  assert.strictEqual(tables.sf_reminders.length,2,'pendente sincronizou');
+  assert.strictEqual(tables.sf_reminders.length,3,'pendente sincronizou');
   assert.strictEqual(window.SF_MODULES_CLOUD.pending(),0,'fila vazia');
   console.log('3 offline/pendente OK');
 

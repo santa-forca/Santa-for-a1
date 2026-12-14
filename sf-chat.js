@@ -259,7 +259,7 @@
         badge.className = "sf-chat-nav-badge";
         nav.append(badge);
       }
-      badge.hidden = !total;
+      badge.hidden = !total || (window.SF_NOTIFY_PREF && !window.SF_NOTIFY_PREF('notifyChat'));
       badge.textContent = total ? String(total) : "";
     }
   }

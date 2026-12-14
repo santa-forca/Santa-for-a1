@@ -150,6 +150,8 @@
     '.sf-search input:focus{border-color:var(--sf-blue)}',
     '.sf-list{overflow-y:auto;overscroll-behavior:contain;padding:6px;max-height:inherit}',
     '.sf-panel.sf-sheet .sf-list{flex:1}',
+    '.sf-panel.sf-sheet .sf-cal,.sf-panel.sf-sheet .sf-time{overflow-y:auto;min-height:0}',
+    '.sf-panel-foot{flex:0 0 auto}',
     '.sf-group{padding:12px 12px 4px;font-size:12px;font-weight:800;letter-spacing:1.4px;',
     'text-transform:uppercase;color:var(--sf-blue)}',
     '.sf-opt{display:flex;align-items:center;gap:12px;min-height:52px;padding:10px 12px;',
@@ -956,6 +958,8 @@
   }
 
   window.sfConfirm = function (message, options) {
+    // Configurações > "Confirmar ações importantes" desligado = sem pergunta.
+    if (window.SF_NOTIFY_PREF && !window.SF_NOTIFY_PREF('confirmActions')) return Promise.resolve(true);
     return enqueueModal('confirm', normalizeArgs(message, options, {
       title: 'Confirmar', message: '', confirmText: 'Confirmar', cancelText: 'Cancelar'
     }));

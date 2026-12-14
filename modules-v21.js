@@ -91,10 +91,20 @@
  const isUuid=v=>/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(v||''));
  const newUuid=()=>{try{return crypto.randomUUID()}catch{return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,c=>{const r=Math.random()*16|0;return (c==='x'?r:(r&0x3|0x8)).toString(16)})}};
  const cacheKey=name=>'sf-cache-'+MODULES[name].key;
+ // Regra do dono: lembrete dura 24 horas a partir do momento em que o ADM
+ // manda (created_at) e depois some sozinho para todo mundo.
+ const REMINDER_TTL_MS=24*60*60*1000;
+ function reminderAlive(x,now=Date.now()){
+  const sent=Date.parse(x?.createdAt||'');
+  if(!isNaN(sent))return now-sent<REMINDER_TTL_MS;
+  const when=Date.parse(`${x?.date||''}T${x?.time||'09:00'}:00`);
+  return isNaN(when)?false:now-when<REMINDER_TTL_MS;
+ }
  function moduleData(name){
-  if(!isCloudUser())return read(MODULES[name].key,[]);
-  if(Array.isArray(cloudState.data[name]))return cloudState.data[name];
-  return read(cacheKey(name),[]);
+  const rows=!isCloudUser()?read(MODULES[name].key,[])
+   :Array.isArray(cloudState.data[name])?cloudState.data[name]
+   :read(cacheKey(name),[]);
+  return name==='reminders'?(rows||[]).filter(x=>reminderAlive(x)):rows;
  }
  function setModuleData(name,rows){
   cloudState.data[name]=rows;
@@ -198,7 +208,7 @@
   const nowTime=`${String(new Date().getHours()).padStart(2,'0')}:${String(new Date().getMinutes()).padStart(2,'0')}`;
   const seen=read('sf-reminders-seen',[]);
   const due=moduleData('reminders').filter(x=>x.date===dateNow()&&(!x.time||x.time<=nowTime)&&!seen.includes(x.id));
-  if(due.length)setTimeout(()=>{notify(`${due.length} lembrete(s) para hoje: ${due.map(x=>x.title).slice(0,2).join(', ')}`);write('sf-reminders-seen',[...read('sf-reminders-seen',[]),...due.map(x=>x.id)])},600);
+  if(due.length&&(!window.SF_NOTIFY_PREF||window.SF_NOTIFY_PREF('notifyTraining')))setTimeout(()=>{notify(`${due.length} lembrete(s) para hoje: ${due.map(x=>x.title).slice(0,2).join(', ')}`);write('sf-reminders-seen',[...read('sf-reminders-seen',[]),...due.map(x=>x.id)])},600);
  }
  async function loadModulesCloud(){
   if(!isCloudUser()||!window.SF_DATA)return;
@@ -206,6 +216,8 @@
   const userKey=String(window.SF_AUTH_USER.id||window.SF_AUTH_USER.email||'');
   if(cloudState.userKey!==userKey){cloudState.data={};cloudState.signed={};cloudState.live=null;cloudState.userKey=userKey;cloudState.errorNotified=false}
   cloudState.status='loading';
+  const prevReminderIds=Array.isArray(cloudState.data.reminders)
+   ?new Set(cloudState.data.reminders.map(x=>x.id)):null;
   cloudState.loading=(async()=>{
    await flushPending();
    const names=Object.keys(MODULES);
@@ -229,6 +241,12 @@
     notify(`Não foi possível carregar da nuvem: ${failed.join(', ')}. A tela mostra o cache deste aparelho (pode estar desatualizado). Confira a conexão e se MIGRACAO-MODULOS-NUVEM.sql foi aplicada no Supabase.`);
    }
    startModulesRealtime();
+   window.SF_REMINDERS=moduleData('reminders');
+   window.dispatchEvent(new CustomEvent('sf:reminders-updated',{detail:{count:window.SF_REMINDERS.length}}));
+   if(prevReminderIds&&window.SF_AUTH_USER?.role==='student'){
+    const fresh=moduleData('reminders').filter(x=>!prevReminderIds.has(x.id));
+    if(fresh.length&&(!window.SF_NOTIFY_PREF||window.SF_NOTIFY_PREF('notifyTraining')))notify(`Novo lembrete: ${fresh.map(x=>x.title).slice(0,2).join(', ')}`);
+   }
    checkDueReminders();
    const active=document.querySelector('.sf-module-page.active');
    if(active)render(active.id.replace('page-',''));
@@ -746,7 +764,7 @@ async function answerAssistant(question){
   }
   box.textContent=online?'Não encontrei conteúdo oficial correspondente à pergunta. Consulte a biblioteca de exercícios ou peça à equipe que publique a orientação para que o assistente passe a reconhecê-la.':'A consulta de conteúdos oficiais depende da conexão com o Supabase. Entre na sua conta e tente novamente.';
 }
- function renderReminders(){const all=moduleData('reminders'),trainingOptions=(getCore().trainings||[]).map(t=>`<option>${esc(t.name)}</option>`).join('');page('reminders',`${canWrite()?panel('Criar lembrete',`<form data-sf-form="reminder" class="sf-module-form-grid">${field('Título do aviso','', 'text','','name="title" required placeholder="Ex.: Treino amanhã"')}<label>Tipo<select name="kind"><option>Treinamento</option><option>Partida</option><option>Convocação</option><option>Comunicado</option><option>Outro</option></select></label>${field('Data','', 'date',dateNow(),'name="date" required')}${field('Horário','', 'time','','name="time"')}<label>Atividade relacionada<select name="related"><option value="">Nenhuma</option>${trainingOptions}</select></label><label>Destino<select name="athleteId"><option value="">Toda a equipe</option>${athletes().map(a=>`<option value="${esc(a.id)}">Só ${esc(a.name)}</option>`).join('')}</select></label><label class="wide">Mensagem<textarea name="body" maxlength="300" placeholder="Informação que deve aparecer no lembrete"></textarea></label><div class="wide"><button class="sf-module-action">Salvar lembrete</button></div></form>`):''}${panel('Lembretes cadastrados',all.length?all.slice().sort((a,b)=>(a.date||'').localeCompare(b.date||'')).map(x=>`<div class="sf-module-row"><div><strong>${esc(x.title)}</strong><small>${esc(x.kind)} · ${esc(x.date)} ${esc(x.time||'')} · ${esc(x.body||x.related||'')}</small><small>${x.athleteId?'Para: '+esc(athletes().find(a=>a.id===x.athleteId)?.name||'atleta'):'Para toda a equipe'}${x.pending?' · aguardando sincronização':''}</small><small>${x.date<dateNow()?'Data passada':x.date===dateNow()?'Agendado para hoje':'Agendado'}</small></div>${canWrite()?`<button class="sf-module-danger" data-sf-action="delete-reminder" data-id="${esc(x.id)}">Excluir</button>`:''}</div>`).join(''):'<div class="sf-module-empty">Nenhum lembrete cadastrado.</div>')}<div class="sf-module-note">Lembretes salvos na nuvem: aparecem para a equipe (ou só para o atleta escolhido) ao abrir o aplicativo. Notificação push em segundo plano ainda não existe — o aviso aparece dentro do app.</div>`)}
+ function renderReminders(){const all=moduleData('reminders'),trainingOptions=(getCore().trainings||[]).map(t=>`<option>${esc(t.name)}</option>`).join('');page('reminders',`${canWrite()?panel('Criar lembrete',`<form data-sf-form="reminder" class="sf-module-form-grid">${field('Título do aviso','', 'text','','name="title" required placeholder="Ex.: Treino amanhã"')}<label>Tipo<select name="kind"><option>Treinamento</option><option>Partida</option><option>Convocação</option><option>Comunicado</option><option>Outro</option></select></label>${field('Data','', 'date',dateNow(),'name="date" required')}${field('Horário','', 'time','','name="time"')}<label>Atividade relacionada<select name="related"><option value="">Nenhuma</option>${trainingOptions}</select></label><label>Destino<select name="athleteId"><option value="">Toda a equipe</option>${athletes().map(a=>`<option value="${esc(a.id)}">Só ${esc(a.name)}</option>`).join('')}</select></label><label class="wide">Mensagem<textarea name="body" maxlength="300" placeholder="Informação que deve aparecer no lembrete"></textarea></label><div class="wide"><button class="sf-module-action">Salvar lembrete</button></div></form>`):''}${panel('Lembretes cadastrados',all.length?all.slice().sort((a,b)=>(a.date||'').localeCompare(b.date||'')).map(x=>`<div class="sf-module-row"><div><strong>${esc(x.title)}</strong><small>${esc(x.kind)} · ${esc(x.date)} ${esc(x.time||'')} · ${esc(x.body||x.related||'')}</small><small>${x.athleteId?'Para: '+esc(athletes().find(a=>a.id===x.athleteId)?.name||'atleta'):'Para toda a equipe'}${x.pending?' · aguardando sincronização':''}</small><small>${x.date<dateNow()?'Data passada':x.date===dateNow()?'Agendado para hoje':'Agendado'}</small></div>${canWrite()?`<button class="sf-module-danger" data-sf-action="delete-reminder" data-id="${esc(x.id)}">Excluir</button>`:''}</div>`).join(''):'<div class="sf-module-empty">Nenhum lembrete cadastrado.</div>')}<div class="sf-module-note">Lembretes salvos na nuvem: aparecem para a equipe (ou só para o atleta escolhido) e somem sozinhos 24 horas depois que o ADM manda. Notificação push em segundo plano ainda não existe — o aviso aparece dentro do app.</div>`)}
  function render(id){switch(id){case'sports-hub':renderHub();break;case'performance':renderPerformance();break;case'assessments':renderAssessments();break;case'training-plans':renderPlans();break;case'exercises':renderExercises();break;case'lineup':renderLineup();break;case'live-score':renderLiveScore();break;case'competitions':renderCompetitions();break;case'gallery':renderGallery();break;case'documents':renderDocuments();break;case'assistant':renderAssistant();break;case'reminders':renderReminders();break}}
  // ---- Gravações dos módulos -----------------------------------------
  async function addModuleRecord(name,row,label,renderFn){
@@ -1006,9 +1024,15 @@ async function answerAssistant(question){
  }
  // Lembretes de hoje: aviso ao abrir (nuvem/cache/demonstração).
  checkDueReminders();
+ // A cada minuto: lembrete que completou 24h some da tela aberta e o
+ // aviso dos lembretes de hoje dispara na hora marcada.
+ setInterval(()=>{
+  checkDueReminders();
+  if(document.getElementById('page-reminders')?.classList.contains('active'))renderReminders();
+ },60000)?.unref?.();
  // Build page data when a module card is opened.
  window.sfModulesV21={go,render,version:'2.3.0-nuvem'};
- window.SF_MODULES_CLOUD={reload:loadModulesCloud,pending:()=>pendingQueue().length,competitions:()=>moduleData('competitions'),status:()=>cloudState.status};
+ window.SF_MODULES_CLOUD={reload:loadModulesCloud,pending:()=>pendingQueue().length,competitions:()=>moduleData('competitions'),reminders:()=>moduleData('reminders'),status:()=>cloudState.status};
  window.addEventListener('sf:cloud-loaded',()=>{loadModulesCloud()});
  window.addEventListener('sf:app-auth-ready',()=>{setTimeout(()=>loadModulesCloud(),300)});
  window.addEventListener('sf:signed-out',()=>{stopModulesRealtime()});

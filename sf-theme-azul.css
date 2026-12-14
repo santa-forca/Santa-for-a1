@@ -538,3 +538,11 @@ input::placeholder,textarea::placeholder{color:#a9bcd2!important}
   border-radius: 50%;
   display: block;
 }
+
+/* Aviso automático do dia (treino/jogo de hoje) — some no dia seguinte. */
+.sf-today-banner{display:grid;gap:8px;margin:12px 0}
+.sf-today-banner-item{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:baseline;
+  padding:13px 16px;border:1px solid #2e609c;border-radius:14px;
+  background:linear-gradient(105deg,#0b1220,#0e1e30);color:#fff!important}
+.sf-today-banner-item strong{color:#fff!important;font-size:15px}
+.sf-today-banner-item span{color:#9fc3f2!important;font-size:13px}

@@ -143,7 +143,7 @@
     const seen = new Set(store.seenTrainings);
     return currentTrainings.filter((t) => isUpcoming(t) && !seen.has(t.key));
   };
-  const unreadCount = () => unreadNotices().length + unreadTrainings().length;
+  const unreadCount = () => unreadNotices().length + unreadTrainings().length + (window.SF_REMINDERS_UNREAD ? window.SF_REMINDERS_UNREAD() : 0);
 
   /* ---------- badges do sininho (e dos itens de navegação já criados) ---------- */
   const BADGE_SELECTOR = [
@@ -292,6 +292,8 @@
   }
 
   function showToast({ kind, eyebrow, title, body, page }) {
+    // Configurações > Notificações manda de verdade no aviso na tela.
+    if (window.SF_NOTIFY_PREF && !window.SF_NOTIFY_PREF(kind === "notices" ? "notifyAdmin" : "notifyTraining")) return;
     const box = toastBox();
     if (!box) return;
     while (box.children.length >= MAX_TOASTS) dismissToast(box.firstElementChild);
@@ -461,6 +463,7 @@
   const onNotices = (e) => sync("notices", e?.detail || {});
   const onTrainings = (e) => sync("trainings", e?.detail || {});
   window.addEventListener("sf:notices-updated", onNotices);
+  window.addEventListener("sf:reminders-updated", () => reassertBadges());
   window.addEventListener("sf:trainings-updated", onTrainings);
   window.addEventListener("sf:training-updated", onTrainings); // alias defensivo
   window.addEventListener("sf:cloud-loaded", (e) => {

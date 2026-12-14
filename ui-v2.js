@@ -220,7 +220,10 @@
     }
 
     const todayStr = localToday();
-    const upcoming = trainings
+    const upcomingGames = objects(data.games)
+      .filter(g => parseDateOnly(g.date) && g.date >= todayStr)
+      .map(g => ({ name: `Jogo: Santa Força × ${g.opponent || 'Adversário'}`, date: g.date, time: g.time, place: g.place }));
+    const upcoming = [...trainings, ...upcomingGames]
       .filter(t => !t.archivedAt && (!parseDateOnly(t.date) || t.date >= todayStr))
       .sort((a, b) =>
         (parseDateOnly(a.date) ? a.date : '9999-12-31')
@@ -239,8 +242,8 @@
           : 'Data a definir';
         meta.textContent = [date, t.time || 'Horário a definir', t.place || 'Local a definir'].join(' · ');
       } else {
-        title.textContent = 'Nenhum treinamento agendado';
-        meta.textContent = 'Agende uma atividade para acompanhar aqui.';
+        title.textContent = 'Nenhuma atividade agendada';
+        meta.textContent = isAdmin() ? 'Agende um treino ou jogo para acompanhar aqui.' : 'Quando o ADM marcar treino ou jogo, aparece aqui.';
       }
     }
 

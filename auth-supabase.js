@@ -270,9 +270,9 @@
       if (error || !data?.user) throw new Error("E-mail ou senha inválidos, ou conta indisponível.");
       try {
         const profile = await profileFor(client, data.user);
-        if (profile.role !== role) throw new Error(profile.role === "admin"
-          ? "Esta conta é administrativa. Selecione Administrador."
-          : "Esta conta é de atleta. Selecione Atleta.");
+        // O papel vem do perfil no servidor; o seletor da tela é só
+        // orientação e nunca barra o dono da conta por ter tocado errado.
+        void role;
         if (generation !== authGeneration) {
           throw new Error("O acesso foi substituído por outra sessão. Tente novamente.");
         }

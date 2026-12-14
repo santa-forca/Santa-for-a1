@@ -228,6 +228,59 @@
     return [date, training.time || null, training.place || null].filter(Boolean).join(" · ");
   }
 
+  // Regra do dono: no dia do treino/jogo marcado no calendário, o atleta
+  // recebe o aviso automático "hoje tem..." (banner na tela inicial +
+  // toast ao abrir). Passou o dia, o aviso some sozinho no dia seguinte.
+  // O registro do treino/jogo continua no calendário/histórico (chamada e
+  // placar não são apagados); só o aviso do dia expira.
+  function localToday() {
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+  function todayEvents() {
+    const today = localToday();
+    const appState = state() || {};
+    const trainings = (appState.trainings || [])
+      .filter(t => t.date === today && !t.archivedAt)
+      .map(t => ({ key: `treino:${t.id}`, label: `Hoje tem treino: ${t.name}`, meta: [t.time, t.place].filter(Boolean).join(" · ") }));
+    const games = (cloudGames.length ? cloudGames : (appState.games || []))
+      .filter(g => g.date === today)
+      .map(g => ({ key: `jogo:${g.id}`, label: `Hoje tem jogo: Santa Força × ${g.opponent}`, meta: [g.time, g.place].filter(Boolean).join(" · ") }));
+    return [...trainings, ...games];
+  }
+  function renderTodayBanner(events) {
+    let el = $("sfTodayBanner");
+    if (!events.length || !isStudent()) { if (el) el.remove(); return; }
+    if (!el) {
+      const anchorEl = $("cloudStateBanner");
+      if (!anchorEl) return;
+      el = document.createElement("div");
+      el.id = "sfTodayBanner";
+      el.className = "sf-today-banner";
+      el.setAttribute("role", "status");
+      anchorEl.after(el);
+    }
+    el.innerHTML = events.map(e =>
+      `<div class="sf-today-banner-item"><strong>🏀 ${escHtml(e.label)}</strong>${e.meta ? `<span>${escHtml(e.meta)}</span>` : ""}</div>`
+    ).join("");
+  }
+  function checkTodayEvents() {
+    if (!window.SF_AUTH_USER || window.SF_AUTH_USER.demo) { renderTodayBanner([]); return; }
+    const events = todayEvents();
+    renderTodayBanner(events);
+    if (!isStudent() || !events.length) return;
+    const seenKey = `sf-today-seen:${window.SF_AUTH_USER.id}:${localToday()}`;
+    let seen = [];
+    try { seen = JSON.parse(localStorage.getItem(seenKey) || "[]"); } catch { seen = []; }
+    const fresh = events.filter(e => !seen.includes(e.key));
+    if (!fresh.length) return;
+    try { localStorage.setItem(seenKey, JSON.stringify([...seen, ...fresh.map(e => e.key)])); } catch { /* toast sem memória é aceitável */ }
+    fresh.forEach((e, i) => setTimeout(() => toast(`${e.label}${e.meta ? ` · ${e.meta}` : ""}`), 800 + i * 3600));
+  }
+  // Virada do dia com o app aberto: aviso de hoje entra/some sozinho.
+  setInterval(checkTodayEvents, 60000)?.unref?.();
+
   // ADM lança/edita/arquiva treino -> atleta recebe na hora: calendário,
   // lista de treinos e próxima atividade (dashboard) são redesenhados.
   async function refreshCloudTrainings(payload = null) {
@@ -246,6 +299,7 @@
     if (!window.sfEnhancements?.setCloudData) window.sfEnhancements?.renderCalendar?.();
     renderSharedViews();
     window.dispatchEvent(new CustomEvent("sf:trainings-updated", { detail: { count: appState.trainings.length } }));
+    checkTodayEvents();
     if (isStudent()) {
       const inserted = payload?.eventType === "INSERT" && payload.new
         ? appState.trainings.find(t => t.id === payload.new.id)
@@ -350,6 +404,7 @@
     renderSharedViews();
     renderGamesContainerState();
     window.dispatchEvent(new CustomEvent("sf:games-updated", { detail: { count: cloudGames.length, eventType: payload?.eventType || null } }));
+    checkTodayEvents();
     if (isStudent()) {
       const inserted = payload?.eventType === "INSERT" && payload.new
         ? cloudGames.find(g => g.id === payload.new.id)
@@ -456,12 +511,15 @@
   const startAllRealtime = () => realtimeChannels.forEach(channel => channel.start());
   const stopAllRealtime = () => realtimeChannels.forEach(channel => channel.stop());
 
+  let bannerTimer = null;
   function banner(message, kind = "info") {
     const el = $("cloudStateBanner");
     if (!el) return;
     el.hidden = false;
     el.dataset.kind = kind;
     el.textContent = message;
+    clearTimeout(bannerTimer);
+    if (kind === "success") bannerTimer = setTimeout(() => { el.hidden = true; }, 6000);
   }
 
   function failMessage(error, fallback) {
@@ -653,6 +711,7 @@
       window.dispatchEvent(new CustomEvent("sf:cloud-loaded", { detail: { role: account.role } }));
       window.SF_CLOUD_TRAININGS = appState.trainings;
       startAllRealtime();
+      checkTodayEvents();
     } catch (error) {
       window.SF_CLOUD_READY = false;
       appState.athletes = [];
@@ -999,7 +1058,7 @@
 
   const style = document.createElement("style");
   style.textContent = `
-    .cloud-state-banner{margin:0 0 16px;padding:12px 14px;border:1px solid #5c5034;border-radius:12px;background:#1b1a16;color:#e7d8ab;font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+    .cloud-state-banner{margin:0 0 16px;padding:12px 14px;border:1px solid #2e609c;border-radius:12px;background:#0b1220;color:#cfe4ff;font-size:12px;line-height:1.5;overflow-wrap:anywhere}
     .cloud-state-banner[data-kind="success"]{border-color:#356b51;background:#14251d;color:#bde7cd}
     .cloud-state-banner[data-kind="error"]{border-color:#754040;background:#2b1919;color:#ffc7c0}
     .cloud-state-banner[hidden]{display:none!important}
