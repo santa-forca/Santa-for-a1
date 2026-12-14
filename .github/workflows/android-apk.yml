@@ -43,6 +43,7 @@ jobs:
             manifest.webmanifest
             sw.js
             sf-controls.js
+            sf-chat.js
             sf-theme-azul.css
             sf-avisos-ui.js
             santa-forca-app-icon.png
@@ -67,7 +68,7 @@ jobs:
           # Não basta o arquivo existir: ele precisa ser carregado pelo app
           # (referenciado no index.html ou em outro JS), senão entra no APK
           # mas nunca é usado.
-          for arquivo in sf-controls.js sf-theme-azul.css sf-avisos-ui.js; do
+          for arquivo in sf-controls.js sf-theme-azul.css sf-avisos-ui.js sf-chat.js; do
             if ! grep -R -q --include='index.html' --include='*.js' \
                  --exclude="$arquivo" -F "$arquivo" .; then
               echo "::error::$arquivo existe, mas nenhum index.html/JS o referencia. Inclua o <script>/<link> dele no app antes de gerar o APK."
@@ -184,7 +185,7 @@ jobs:
             -exec cp -v {} www/ \;
 
           # Confirma que os arquivos novos realmente entraram no www.
-          for arquivo in sf-controls.js sf-theme-azul.css sf-avisos-ui.js \
+          for arquivo in sf-controls.js sf-theme-azul.css sf-avisos-ui.js sf-chat.js \
                          santa-forca-app-icon.png santa-forca-simbolo.png \
                          santa-forca-dunk-crest.png santa-forca-paraiba-crest.png \
                          brand.svg hero-banner.svg index.html; do
@@ -248,7 +249,7 @@ jobs:
           test -s "$apk_origem"
 
           conteudo="$(unzip -Z1 "$apk_origem")"
-          for arquivo in sf-controls.js sf-theme-azul.css sf-avisos-ui.js \
+          for arquivo in sf-controls.js sf-theme-azul.css sf-avisos-ui.js sf-chat.js \
                          santa-forca-app-icon.png santa-forca-simbolo.png \
                          santa-forca-dunk-crest.png santa-forca-paraiba-crest.png \
                          brand.svg hero-banner.svg index.html; do

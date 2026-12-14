@@ -508,3 +508,17 @@ th, td, .roster-row { border-bottom-color: rgba(74, 163, 255, 0.18) !important; 
    -------------------------------------------------------------------------- */
 .nav-icon svg, .bottom-nav button .nav-icon svg { stroke: currentColor !important; }
 .sf-module-icon { stroke: #7db4ff !important; }
+
+/* Integracao 100% online: badges, overflow e contraste (auditoria interface) */
+.sf-avisos-badge[hidden],.top-notification-button i[hidden],.notification-bell i[hidden],.sf-nav-badge[hidden]{display:none!important}
+.top-notification-button i,.notification-bell i,.sf-avisos-badge{border-radius:999px!important;padding:0 5px;white-space:nowrap;min-width:17px;width:auto}
+.notice-card h3,.notice-card p,.notice-card small,.card-main strong,.card-main small,.empty-state{overflow-wrap:anywhere}
+.card-main{min-width:0}.card-actions,.date-block,.presence-controls,.calendar-event-icon,.pill-tag{flex-shrink:0}
+.pill-tag{white-space:nowrap}
+.roster-row .card-main strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media(max-width:480px){.roster-row{flex-wrap:wrap}.presence-controls{margin-left:auto}}
+td{overflow-wrap:anywhere}
+input::placeholder,textarea::placeholder{color:#a9bcd2!important}
+.primary-btn:hover{color:#04101e!important}
+.dashboard-stat-card>span,.stat-card span{font-size:9px!important}
+.bottom-nav button small{font-size:9px!important}

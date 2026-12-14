@@ -309,9 +309,12 @@
   async function uploadPrivate(file, folder = "team") {
     if (account()?.role !== "admin" || account()?.demo) throw new Error("Somente o administrador pode enviar arquivos.");
     const maxBytes = 50 * 1024 * 1024;
-    if (!(file instanceof File) || !file.size || file.size > maxBytes) throw new Error("Arquivo inválido ou maior que 50 MB.");
-    const allowed = ["image/jpeg", "image/png", "image/webp", "application/pdf", "text/plain", "video/mp4", "video/webm", "video/quicktime"];
-    if (!allowed.includes(file.type)) throw new Error("Formato não permitido. Use JPG, PNG, WEBP, PDF, TXT, MP4, WEBM ou MOV.");
+    // File ou Blob com nome (ex.: foto comprimida/legado convertido).
+    if (!file || typeof file.size !== "number" || !file.size || file.size > maxBytes || typeof file.name !== "string" || !file.name) throw new Error("Arquivo inválido ou maior que 50 MB.");
+    // Mesma lista do bucket sf-team-media (MIGRACAO-MODULOS-NUVEM.sql):
+    // galeria, documentos da equipe e vídeos da biblioteca.
+    const allowed = ["image/jpeg", "image/png", "image/webp", "image/gif", "application/pdf", "text/plain", "text/csv", "application/msword", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/vnd.ms-excel", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/vnd.ms-powerpoint", "application/vnd.openxmlformats-officedocument.presentationml.presentation", "video/mp4", "video/webm", "video/quicktime"];
+    if (!allowed.includes(file.type)) throw new Error("Formato não permitido. Use JPG, PNG, WEBP, GIF, PDF, DOC/DOCX, XLS/XLSX, PPT/PPTX, TXT, CSV, MP4, WEBM ou MOV.");
     if (typeof folder !== "string" || !/^[a-z0-9][a-z0-9/_-]*$/i.test(folder) || folder.includes("..")) {
       throw new Error("Pasta de destino inválida.");
     }

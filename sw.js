@@ -11,7 +11,7 @@
 // 3) Supabase/Realtime NUNCA passa pelo cache: qualquer chamada cross-origin,
 //    qualquer método != GET e qualquer rota da API do Supabase vai direto
 //    para a rede, sem respondWith e sem gravar nada.
-const CACHE_NAME = "santa-forca-shell-v308";
+const CACHE_NAME = "santa-forca-shell-v310";
 
 // Somente o shell do app. Nada de .sql/.md: além de não servirem offline,
 // um arquivo ausente derrubava o cache.addAll inteiro e o SW novo nunca
@@ -31,6 +31,7 @@ const PRECACHE = [
   "./santa-forca-paraiba-crest.png",
   "./manifest.webmanifest",
   "./modules-v21.js",
+  "./sf-chat.js",
   "./supabase-config.js",
   "./auth-supabase.js",
   "./sf-data-supabase.js",

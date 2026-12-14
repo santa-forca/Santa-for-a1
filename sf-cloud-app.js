@@ -76,17 +76,26 @@
   let cloudGames = [];
   let cloudAttendanceRows = [];
 
-  // Realtime genérico (notices/trainings): assina a tabela, coalesce rajadas de
-  // eventos, serializa refreshes e não perde evento que chega durante um
-  // loadCloudState (busy) — agenda nova leitura quando a carga terminar.
-  // stop() invalida a geração, então sair e entrar de novo nunca reaproveita
-  // uma assinatura pendente da sessão anterior.
+  // Realtime genérico (notices, trainings, athletes, attendance, games,
+  // exercise_library, team_lineups, sf_project_settings): assina a tabela,
+  // coalesce rajadas de eventos, serializa refreshes e não perde evento que
+  // chega durante um loadCloudState (busy) — agenda nova leitura quando a
+  // carga terminar. Cada tabela tem seu próprio canal (SF_DATA.subscribe cria
+  // um canal único por assinatura) e start() é idempotente: chamar de novo
+  // com canal ativo/assinando não duplica a assinatura. Depois de conectado,
+  // a reconexão automática (com backoff e evento RECONNECTED -> refresh) é
+  // do SF_DATA.subscribe; aqui só repetimos a tentativa inicial que falhou,
+  // com espera crescente (5s, 10s, 20s... até 60s) e erro visível no banner
+  // a cada falha — nada fica silencioso. stop() invalida a geração, então
+  // sair e entrar de novo nunca reaproveita uma assinatura pendente da
+  // sessão anterior.
   function createRealtime(table, label, refresh) {
     let unsubscribe = null;
     let subscribing = null;
     let generation = 0;
     let debounce = null;
     let retry = null;
+    let retryDelay = 5000;
     let refreshing = false;
     let refreshQueued = false;
     let lastPayload = null;
@@ -105,6 +114,7 @@
         console.error(`Santa Força: falha ao atualizar ${label} em tempo real`, error);
         setModuleStatus(table, "error", error?.message || String(error));
         if (table === "notices") renderNoticesContainerState();
+        if (table === "games") renderGamesContainerState();
         banner(failMessage(error, `Não foi possível atualizar ${label} em tempo real.`), "error");
       } finally {
         refreshing = false;
@@ -128,13 +138,15 @@
           if (typeof stop === "function") stop();
         } else {
           unsubscribe = stop;
+          retryDelay = 5000;
         }
       } catch (error) {
         console.error(`Santa Força: não foi possível iniciar o Realtime de ${label}`, error);
         banner(failMessage(error, `Não foi possível ativar a atualização automática de ${label}. Tentando novamente…`), "error");
         if (gen === generation) {
           clearTimeout(retry);
-          retry = setTimeout(() => { if (window.SF_AUTH_USER && window.SF_CLOUD_READY) start(); }, 5000);
+          retry = setTimeout(() => { if (window.SF_AUTH_USER && window.SF_CLOUD_READY) start(); }, retryDelay);
+          retryDelay = Math.min(retryDelay * 2, 60000);
         }
       } finally {
         if (gen === generation) subscribing = null;
@@ -145,6 +157,7 @@
       generation += 1;
       clearTimeout(debounce); clearTimeout(retry);
       debounce = retry = null;
+      retryDelay = 5000;
       refreshQueued = false; lastPayload = null;
       const fn = unsubscribe;
       unsubscribe = null;
@@ -242,12 +255,206 @@
     }
   }
 
-  const noticeRealtime = createRealtime("notices", "comunicados", refreshCloudNotices);
-  const trainingRealtime = createRealtime("trainings", "treinos", refreshCloudTrainings);
-  const startNoticeRealtime = () => noticeRealtime.start();
-  const stopNoticeRealtime = () => noticeRealtime.stop();
-  const startTrainingRealtime = () => trainingRealtime.start();
-  const stopTrainingRealtime = () => trainingRealtime.stop();
+  // Fotos das fichas: link assinado temporário por atleta (mesmo caminho da
+  // carga inicial). Falha de foto não derruba a lista: fica sem foto e avisa
+  // no console, como já acontecia no loadCloudState.
+  async function withAthletePhotoUrls(athletes) {
+    return Promise.all(athletes.map(async athlete => {
+      if (!athlete.photoPath || !window.SF_DATA?.createSignedUrl) return athlete;
+      try { athlete.photoUrl = await window.SF_DATA.createSignedUrl(athlete.photoPath, 3600); }
+      catch (photoError) { console.warn("Santa Força: não foi possível carregar a foto do atleta", photoError); }
+      return athlete;
+    }));
+  }
+
+  // Consulta de fichas idêntica à do loadCloudState: ADM vê o elenco todo;
+  // atleta só a própria ficha (a RLS também só entrega essa linha, inclusive
+  // nos eventos Realtime); sem vínculo, nenhuma ficha de terceiro é pedida.
+  function athleteQuery(account) {
+    if (account.role === "student") {
+      return account.athleteId
+        ? listRemote("athletes", { select: "id,name,birth_date,category,modality,position,height,photo_path,contact,notes,created_at", filters: { id: account.athleteId } })
+        : Promise.resolve([]);
+    }
+    return listRemote("athletes", { order: { column: "name", ascending: true } });
+  }
+
+  function attendanceQuery(account) {
+    if (account.role === "student") {
+      return account.athleteId
+        ? listRemote("attendance", { filters: { athlete_id: account.athleteId }, order: { column: "marked_at", ascending: false } })
+        : Promise.resolve([]);
+    }
+    return listRemote("attendance", { order: { column: "marked_at", ascending: false } });
+  }
+
+  function gamesQuery(account) {
+    return listRemote("games", {
+      select: account.role === "student" ? "id,opponent,game_date,game_time,place,home_score,away_score,created_at" : "*",
+      order: { column: "game_date", ascending: true }
+    });
+  }
+
+  // ADM cadastra/edita ficha -> elenco (e a ficha do próprio atleta) atualiza
+  // sem recarregar o app. A lista inteira é relida da nuvem, nunca montada a
+  // partir do payload do evento.
+  async function refreshCloudAthletes(payload = null) {
+    const account = window.SF_AUTH_USER;
+    if (!account || account.demo) return;
+    const rows = await athleteQuery(account);
+    const appState = state();
+    if (!appState || !window.SF_AUTH_USER || window.SF_AUTH_USER.demo || window.SF_AUTH_USER.id !== account.id) return;
+    appState.athletes = await withAthletePhotoUrls(rows.map(mapAthlete));
+    if (!window.SF_AUTH_USER || window.SF_AUTH_USER.id !== account.id) return;
+    setModuleStatus("athletes", "ready", null);
+    renderSharedViews();
+    window.dispatchEvent(new CustomEvent("sf:athletes-updated", { detail: { count: appState.athletes.length, eventType: payload?.eventType || null } }));
+    if (isStudent() && (payload?.eventType === "INSERT" || payload?.eventType === "UPDATE")) {
+      toast("Sua ficha foi atualizada pelo projeto.");
+    }
+  }
+
+  // Chamada lançada pelo ADM -> frequência do atleta (e a tela de chamada do
+  // ADM em outro aparelho) atualiza na hora.
+  async function refreshCloudAttendance(payload = null) {
+    const account = window.SF_AUTH_USER;
+    if (!account || account.demo) return;
+    const rows = await attendanceQuery(account);
+    const appState = state();
+    if (!appState || !window.SF_AUTH_USER || window.SF_AUTH_USER.demo || window.SF_AUTH_USER.id !== account.id) return;
+    appState.attendance = convertAttendance(rows);
+    cloudAttendanceRows = rows;
+    appState.attendanceRows = rows;
+    setModuleStatus("attendance", "ready", null);
+    renderSharedViews();
+    window.dispatchEvent(new CustomEvent("sf:attendance-updated", { detail: { count: rows.length, eventType: payload?.eventType || null } }));
+    if (isStudent() && (payload?.eventType === "INSERT" || payload?.eventType === "UPDATE")) {
+      toast("Sua frequência foi atualizada.");
+    }
+  }
+
+  // Jogo criado/editado/placar lançado -> calendário de jogos de todos
+  // atualiza (lista do enhancements + dashboard), sem duplicar partida.
+  async function refreshCloudGames(payload = null) {
+    const account = window.SF_AUTH_USER;
+    if (!account || account.demo) return;
+    const previousIds = new Set(cloudGames.map(g => g.id));
+    const rows = await gamesQuery(account);
+    const appState = state();
+    if (!appState || !window.SF_AUTH_USER || window.SF_AUTH_USER.demo || window.SF_AUTH_USER.id !== account.id) return;
+    cloudGames = rows.map(row => mapGame(row, account.role !== "student"));
+    appState.games = cloudGames;
+    setModuleStatus("games", "ready", null);
+    syncEnhancements(appState);
+    if (!window.sfEnhancements?.setCloudData) window.sfEnhancements?.renderGames?.();
+    renderSharedViews();
+    renderGamesContainerState();
+    window.dispatchEvent(new CustomEvent("sf:games-updated", { detail: { count: cloudGames.length, eventType: payload?.eventType || null } }));
+    if (isStudent()) {
+      const inserted = payload?.eventType === "INSERT" && payload.new
+        ? cloudGames.find(g => g.id === payload.new.id)
+        : (payload && payload.eventType !== "RECONNECTED" ? cloudGames.find(g => !previousIds.has(g.id)) : null);
+      if (inserted) toast(`Novo jogo no calendário: Santa Força × ${inserted.opponent}${inserted.date ? ` · ${inserted.date}` : ""}`);
+      else if (payload?.eventType === "UPDATE") toast("Calendário de jogos atualizado.");
+    }
+  }
+
+  // As telas de exercícios/escalação (modules-v21.js) buscam os dados ao
+  // renderizar; aqui só disparamos a re-renderização se a tela estiver aberta
+  // e ninguém estiver digitando nela (re-renderizar apagaria busca/formulário
+  // em andamento — nesse caso o evento sf:*-updated e o toast avisam, e a
+  // tela relê a nuvem ao ser reaberta).
+  function canRerenderModulePage(pageId) {
+    const page = $(pageId);
+    if (!page || !page.classList.contains("active")) return false;
+    const active = document.activeElement;
+    if (active && page.contains(active) && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) return false;
+    return true;
+  }
+
+  async function refreshCloudExercises(payload = null) {
+    const account = window.SF_AUTH_USER;
+    if (!account || account.demo) return;
+    // Relê a biblioteca para validar a consulta (erro aqui vira banner, não
+    // silêncio) e informar a contagem; a tela refaz a própria leitura ao
+    // renderizar, incluindo os links assinados dos vídeos.
+    const rows = await listRemote("exercise_library", { order: { column: "created_at", ascending: false } });
+    if (!window.SF_AUTH_USER || window.SF_AUTH_USER.demo || window.SF_AUTH_USER.id !== account.id) return;
+    const searchTerm = $("sfExerciseSearch")?.value || "";
+    const category = $("sfExerciseCategory")?.value || "";
+    if (!searchTerm && !category && canRerenderModulePage("page-exercises")) {
+      window.sfModulesV21?.render?.("exercises");
+    }
+    window.dispatchEvent(new CustomEvent("sf:exercise-library-updated", { detail: { count: rows.length, eventType: payload?.eventType || null } }));
+    if (isStudent() && payload?.eventType === "INSERT" && payload.new?.is_published !== false) {
+      toast(`Novo exercício na biblioteca: ${payload.new?.name || "material de treino"}`);
+    }
+  }
+
+  async function refreshCloudLineups(payload = null) {
+    const account = window.SF_AUTH_USER;
+    if (!account || account.demo) return;
+    const rows = await listRemote("team_lineups", { order: { column: "created_at", ascending: false } });
+    if (!window.SF_AUTH_USER || window.SF_AUTH_USER.demo || window.SF_AUTH_USER.id !== account.id) return;
+    if (canRerenderModulePage("page-lineup")) {
+      window.sfModulesV21?.render?.("lineup");
+    }
+    window.dispatchEvent(new CustomEvent("sf:team-lineups-updated", { detail: { count: rows.length, eventType: payload?.eventType || null } }));
+    if (isStudent() && payload?.eventType === "INSERT") toast("Nova escalação publicada.");
+    else if (isStudent() && payload?.eventType === "UPDATE") toast("Escalação atualizada.");
+  }
+
+  // Configurações do projeto (linha única id=true): atualiza os campos da
+  // tela de configurações sem atropelar o que o ADM estiver digitando, e o
+  // espelho local que o index.html usa para pré-preencher os campos.
+  async function refreshCloudProjectSettings(payload = null) {
+    const account = window.SF_AUTH_USER;
+    if (!account || account.demo) return;
+    const rows = await listRemote("sf_project_settings", {
+      select: "project_name,project_description,athlete_limit,updated_at",
+      filters: { id: true },
+      limit: 1
+    });
+    if (!window.SF_AUTH_USER || window.SF_AUTH_USER.demo || window.SF_AUTH_USER.id !== account.id) return;
+    const settings = rows[0] || null;
+    if (!settings) return;
+    window.SF_PROJECT_SETTINGS = settings;
+    const setField = (id, value) => {
+      const el = $(id);
+      if (el && document.activeElement !== el) el.value = value;
+    };
+    setField("projectName", settings.project_name || "Santa Força");
+    setField("projectDescription", settings.project_description || "");
+    const capacity = $("projectCapacity");
+    if (capacity && document.activeElement !== capacity) {
+      const label = settings.athlete_limit == null ? "Sem limite definido" : `${settings.athlete_limit} atletas`;
+      if (![...capacity.options].some(option => option.value === label || option.text === label)) {
+        capacity.add(new Option(label, label));
+      }
+      capacity.value = label;
+    }
+    try {
+      localStorage.setItem("sf-project-name", settings.project_name || "Santa Força");
+      localStorage.setItem("sf-project-description", settings.project_description || "");
+      localStorage.setItem("sf-project-capacity", settings.athlete_limit == null ? "Sem limite definido" : `${settings.athlete_limit} atletas`);
+    } catch { /* espelho local é só pré-preenchimento; a fonte é a nuvem */ }
+    window.dispatchEvent(new CustomEvent("sf:project-settings-updated", { detail: { settings, eventType: payload?.eventType || null } }));
+  }
+
+  // Um canal por tabela, todos no mesmo padrão. start/stop em conjunto:
+  // ligam após a carga inicial (loadCloudState) e desligam no logout.
+  const realtimeChannels = [
+    createRealtime("notices", "comunicados", refreshCloudNotices),
+    createRealtime("trainings", "treinos", refreshCloudTrainings),
+    createRealtime("athletes", "atletas", refreshCloudAthletes),
+    createRealtime("attendance", "frequência", refreshCloudAttendance),
+    createRealtime("games", "jogos", refreshCloudGames),
+    createRealtime("exercise_library", "biblioteca de exercícios", refreshCloudExercises),
+    createRealtime("team_lineups", "escalações", refreshCloudLineups),
+    createRealtime("sf_project_settings", "configurações do projeto", refreshCloudProjectSettings)
+  ];
+  const startAllRealtime = () => realtimeChannels.forEach(channel => channel.start());
+  const stopAllRealtime = () => realtimeChannels.forEach(channel => channel.stop());
 
   function banner(message, kind = "info") {
     const el = $("cloudStateBanner");
@@ -368,41 +575,24 @@
       const student = account.role === "student";
       // Conta de atleta não depende de aprovação nem de vínculo administrativo.
       // Sem athlete_id, libera os módulos compartilhados, mas não consulta fichas/frequências de terceiros.
-      const athleteQuery = student
-        ? (account.athleteId
-          ? listRemote("athletes", { select: "id,name,birth_date,category,modality,position,height,photo_path,contact,notes,created_at", filters: { id: account.athleteId } })
-          : Promise.resolve([]))
-        : listRemote("athletes", { order: { column: "name", ascending: true } });
-      const attendanceQuery = student
-        ? (account.athleteId
-          ? listRemote("attendance", { filters: { athlete_id: account.athleteId }, order: { column: "marked_at", ascending: false } })
-          : Promise.resolve([]))
-        : listRemote("attendance", { order: { column: "marked_at", ascending: false } });
-
+      // (athleteQuery/attendanceQuery/gamesQuery são as mesmas consultas que
+      // os refreshes Realtime usam, para a tela nunca divergir da carga inicial.)
       MODULE_NAMES.forEach((m) => setModuleStatus(m, "loading", null));
       renderGamesContainerState();
       renderNoticesContainerState();
 
       const [athleteRes, trainingRes, attendanceRes, gameRes, noticeRes] = await Promise.allSettled([
-        athleteQuery,
+        athleteQuery(account),
         listRemote("trainings", { order: { column: "training_date", ascending: true } }),
-        attendanceQuery,
-        listRemote("games", {
-          select: student ? "id,opponent,game_date,game_time,place,home_score,away_score,created_at" : "*",
-          order: { column: "game_date", ascending: true }
-        }),
+        attendanceQuery(account),
+        gamesQuery(account),
         listRemote("notices", { order: { column: "published_at", ascending: false }, limit: 100 })
       ]);
 
       if (athleteRes.status === "fulfilled") {
         appState.athletes = athleteRes.value.map(mapAthlete);
         setModuleStatus("athletes", "ready", null);
-        const withPhotos = await Promise.all(appState.athletes.map(async athlete => {
-          if (!athlete.photoPath || !window.SF_DATA?.createSignedUrl) return athlete;
-          try { athlete.photoUrl = await window.SF_DATA.createSignedUrl(athlete.photoPath, 3600); } catch (photoError) { console.warn("Santa Força: não foi possível carregar a foto do atleta", photoError); }
-          return athlete;
-        }));
-        appState.athletes = withPhotos;
+        appState.athletes = await withAthletePhotoUrls(appState.athletes);
       } else {
         appState.athletes = [];
         setModuleStatus("athletes", "error", athleteRes.reason?.message || String(athleteRes.reason));
@@ -462,8 +652,7 @@
       banner(`Dados sincronizados com o Supabase. ${student ? (account.athleteId ? "Você está vendo sua ficha e frequência, além dos conteúdos compartilhados." : "Sua conta está ativa. Agenda, jogos e comunicados compartilhados estão disponíveis; a ficha e a frequência aparecerão quando houver identificação segura do cadastro.") : "Cadastros, agenda e chamadas foram carregados do banco."}`, "success");
       window.dispatchEvent(new CustomEvent("sf:cloud-loaded", { detail: { role: account.role } }));
       window.SF_CLOUD_TRAININGS = appState.trainings;
-      startNoticeRealtime();
-      startTrainingRealtime();
+      startAllRealtime();
     } catch (error) {
       window.SF_CLOUD_READY = false;
       appState.athletes = [];
@@ -792,8 +981,7 @@
 
   window.addEventListener("sf:app-auth-ready", loadCloudState);
   window.addEventListener("sf:signed-out", () => {
-    stopNoticeRealtime();
-    stopTrainingRealtime();
+    stopAllRealtime();
     window.SF_CLOUD_TRAININGS = [];
     window.SF_CLOUD_READY = false;
     cloudAttendanceRows = []; cloudGames = []; cloudNotices = [];
@@ -826,6 +1014,21 @@
     .personal-attendance-row strong[data-status="absent"]{color:#efa1a1}
   `;
   document.head.append(style);
-  window.SF_CLOUD_APP = Object.freeze({ reload: loadCloudState, isReady: () => !!window.SF_CLOUD_READY });
+  window.SF_CLOUD_APP = Object.freeze({
+    reload: loadCloudState,
+    isReady: () => !!window.SF_CLOUD_READY,
+    // Refreshes direcionados (os mesmos que o Realtime dispara), para outras
+    // telas relerem uma tabela sem recarregar o estado inteiro.
+    refresh: Object.freeze({
+      notices: refreshCloudNotices,
+      trainings: refreshCloudTrainings,
+      athletes: refreshCloudAthletes,
+      attendance: refreshCloudAttendance,
+      games: refreshCloudGames,
+      exercise_library: refreshCloudExercises,
+      team_lineups: refreshCloudLineups,
+      sf_project_settings: refreshCloudProjectSettings
+    })
+  });
   window.SF_CLOUD_READY = false;
 })();

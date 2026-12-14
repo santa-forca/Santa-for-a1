@@ -20,8 +20,10 @@ button{touch-action:manipulation}
 @keyframes sfPageIn{from{opacity:.55;transform:translateY(4px)}to{opacity:1;transform:none}}
 /* Início */
 .dashboard-welcome{display:flex;align-items:center;gap:13px;margin:4px 0 20px;min-width:0}
-.dashboard-avatar{width:56px;height:56px;flex:0 0 56px;border:1.5px solid var(--sf-gold);border-radius:50%;display:grid;place-items:center;overflow:hidden;background:radial-gradient(circle at 35% 22%,#1c324b,#091018 75%);box-shadow:0 0 20px rgba(124,194,255,.18);color:var(--sf-gold-bright);font-size:22px;font-weight:800}
-.dashboard-avatar img{width:100%;height:100%;object-fit:cover}
+.dashboard-avatar{position:relative;width:56px;height:56px;flex:0 0 56px;aspect-ratio:1/1;padding:0;line-height:1;border:1.5px solid var(--sf-gold);border-radius:50%;display:grid;place-items:center;overflow:hidden;background:radial-gradient(circle at 35% 22%,#1c324b,#091018 75%);box-shadow:0 0 20px rgba(124,194,255,.18);color:var(--sf-gold-bright);font-size:22px;font-weight:800}
+.dashboard-avatar img{position:absolute;inset:0;display:block;width:100%;height:100%;max-width:none;max-height:none;border-radius:50%;object-fit:cover;object-position:center}
+.dashboard-avatar>img:not([hidden])+#dashboardInitial{display:none!important}
+.dashboard-avatar>#dashboardInitial{position:absolute;inset:0;display:grid;place-items:center;line-height:1;text-align:center;pointer-events:none}
 .dashboard-welcome-copy{min-width:0;flex:1}
 .dashboard-welcome-copy .eyebrow{margin:0 0 4px;font-size:9px;letter-spacing:1.4px}
 .dashboard-welcome-copy h1{font-size:clamp(20px,5vw,27px);line-height:1.1;margin:0;font-weight:850;letter-spacing:-.6px}
@@ -73,7 +75,7 @@ button{touch-action:manipulation}
 .profile-page-heading .eyebrow{margin-bottom:4px}
 .profile-role-pill{display:inline-flex;align-items:center;white-space:nowrap;border:1px solid #1062c0;border-radius:20px;padding:6px 9px;color:#99c9ff;background:#0d1824;font-size:8px;font-weight:900;letter-spacing:.8px}
 .profile-showcase-card{position:relative;text-align:center;padding:22px 17px 18px;border:1px solid rgba(124,194,255,.48);border-radius:20px;background:radial-gradient(ellipse at 50% 0%,#17283c 0%,#0f161d 45%,#0c1116 100%);box-shadow:0 16px 40px #0007;margin-bottom:14px;overflow:hidden}
-.profile-avatar-wrap{position:relative;width:112px;height:112px;flex:0 0 112px;margin:1px auto 13px;border-radius:50%;border:2px solid #62abff;background:radial-gradient(circle at 35% 20%,#243f5e,#0a111a 70%);display:grid;place-items:center;overflow:visible;color:#8ac1ff;font-size:42px;font-weight:900;box-shadow:0 0 0 5px #3e98ff12,0 0 29px #3e98ff31}
+.profile-avatar-wrap{position:relative;width:112px;height:112px;flex:0 0 112px;aspect-ratio:1/1;line-height:1;margin:1px auto 13px;border-radius:50%;border:2px solid #62abff;background:radial-gradient(circle at 35% 20%,#243f5e,#0a111a 70%);display:grid;place-items:center;overflow:visible;color:#8ac1ff;font-size:42px;font-weight:900;box-shadow:0 0 0 5px #3e98ff12,0 0 29px #3e98ff31}
 .profile-avatar-wrap>img{width:100%;height:100%;object-fit:cover;border-radius:50%;display:none}
 .profile-avatar-wrap>img.visible{display:block}
 .profile-avatar-wrap>img.visible+#profileInitial{display:none}
@@ -155,12 +157,12 @@ button{touch-action:manipulation}
  .main{width:100%;max-width:560px;padding:0 15px calc(98px + env(safe-area-inset-bottom));margin:0 auto}
  .topbar{height:58px;margin:0 -15px 19px;padding:0 15px;background:rgba(5,8,13,.88);backdrop-filter:blur(16px);position:sticky;top:0;z-index:12}
  .mobile-brand{display:flex;font-size:15px}
- .brand-mark.small{width:35px;height:35px;border-radius:50%;padding:3px;flex:0 0 35px}
+ .brand-mark.small{width:35px;height:35px;border-radius:50%;padding:3px;flex:0 0 35px;aspect-ratio:1/1}
  .topbar-right{gap:8px}
  .demo-indicator{font-size:9px}
  .top-notification-button{width:35px;height:35px;flex:0 0 35px;font-size:18px;border-radius:11px}
  .dashboard-welcome{margin:2px 0 16px;gap:10px}
- .dashboard-avatar{width:48px;height:48px;flex-basis:48px;font-size:20px}
+ .dashboard-avatar{width:48px;height:48px;flex:0 0 48px;aspect-ratio:1/1;font-size:20px}
  .dashboard-welcome-copy .eyebrow{font-size:7px;letter-spacing:1px}
  .dashboard-welcome-copy h1{font-size:21px}
  .dashboard-welcome-copy>p:last-child{font-size:10px}
