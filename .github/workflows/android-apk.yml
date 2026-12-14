@@ -252,7 +252,7 @@ jobs:
                          santa-forca-app-icon.png santa-forca-simbolo.png \
                          santa-forca-dunk-crest.png santa-forca-paraiba-crest.png \
                          brand.svg hero-banner.svg index.html; do
-            if ! printf '%s\n' "$conteudo" | grep -qx "assets/public/$arquivo"; then
+            if ! grep -qxF "assets/public/$arquivo" <<<"$conteudo"; then
               echo "::error::assets/public/$arquivo NÃO está dentro do APK gerado."
               exit 1
             fi
