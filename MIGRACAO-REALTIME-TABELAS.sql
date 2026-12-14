@@ -65,7 +65,7 @@ as $$
   );
 $$;
 
-create or replace function public.sf_owns_athlete(target uuid)
+create or replace function public.sf_owns_athlete(p_athlete_id uuid)
 returns boolean
 language sql
 stable
@@ -76,7 +76,7 @@ as $$
     select 1
     from public.profiles p
     where p.user_id = auth.uid()
-      and p.athlete_id = target
+      and p.athlete_id = p_athlete_id
       and p.role = 'student'
   );
 $$;
