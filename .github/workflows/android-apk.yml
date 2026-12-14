@@ -214,10 +214,10 @@ jobs:
         run: |
           set -euo pipefail
           npx capacitor-assets generate --android \
-            --iconBackgroundColor '#0a2a5e' \
-            --iconBackgroundColorDark '#0a2a5e' \
-            --splashBackgroundColor '#0a2a5e' \
-            --splashBackgroundColorDark '#0a2a5e'
+            --iconBackgroundColor '#000000' \
+            --iconBackgroundColorDark '#000000' \
+            --splashBackgroundColor '#000000' \
+            --splashBackgroundColorDark '#000000'
 
       # Sem isto o Android ficava sempre em versionCode 1 / versionName 1.0
       # e o celular recusava instalar o APK novo por cima do antigo.
