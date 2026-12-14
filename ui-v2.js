@@ -112,6 +112,8 @@
   const isPageActive = page => !!$('page-' + page)?.classList.contains('active');
 
   function updateNotificationBadges(notices = getNotices()) {
+    // Badge do sininho tem um dono só (sf-avisos-ui: comunicados + lembretes).
+    if (window.sfAvisosUI) return 0;
     // Novo aviso chegando enquanto a central está aberta já nasce lido.
     if (isAuthenticatedUI() && isPageActive('notifications')) markNoticesSeen(notices);
     const seen = readSeen();
@@ -465,7 +467,7 @@
       const searchOpened = new Set();
       searchInput?.addEventListener('input', e => {
         const q = e.target.value.trim().toLocaleLowerCase('pt-BR');
-        stack.querySelectorAll('details.settings-accordion').forEach(section => {
+        stack.querySelectorAll('details.settings-accordion, #sfMoreLinks').forEach(section => {
           const baseHidden = section.hidden && !searchHidden.has(section);
           const match = !q || section.textContent.toLocaleLowerCase('pt-BR').includes(q);
           section.hidden = baseHidden || !match;

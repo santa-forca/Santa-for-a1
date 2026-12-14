@@ -112,7 +112,7 @@
   write(cacheKey(name),rows.map(({signedUrl,data,...rest})=>rest));
  }
  const pendingQueue=()=>read('sf-modules-pending-v1',[]);
- const savePending=q=>write('sf-modules-pending-v1',q.slice(-200));
+ const savePending=q=>{if(q.length>200)notify('Fila offline cheia (200 gravações). Conecte na internet para sincronizar antes de continuar.');return write('sf-modules-pending-v1',q.slice(-200))};
  const isNetworkError=e=>!navigator.onLine||(!e?.code&&/failed to fetch|network|load failed|fetch/i.test(String(e?.message||e||'')));
  function queuePending(op){const q=pendingQueue();q.push({...op,queuedAt:new Date().toISOString()});savePending(q)}
  // Linha da nuvem -> formato que as telas já usam.
@@ -135,16 +135,19 @@
   });
   return out;
  }
+ let flushPromise=null;
  async function flushPending(){
+  if(flushPromise)return flushPromise;
+  flushPromise=(async()=>{
   if(!isCloudUser()||!window.SF_DATA||!navigator.onLine)return{done:0,left:pendingQueue().length};
-  let q=pendingQueue(),done=0;
-  while(q.length){
-   const op=q[0];
+  let done=0;
+  while(pendingQueue().length){
+   const op=pendingQueue()[0];
    try{
     if(op.op==='upsert')await window.SF_DATA.upsert(op.table,op.row,'id');
     else if(op.op==='remove'){try{await window.SF_DATA.remove(op.table,op.id)}catch(e){if(e?.code!=='SF_NO_ROWS')throw e}}
     else if(op.op==='update')await window.SF_DATA.update(op.table,op.id,op.changes);
-    q=q.slice(1);savePending(q);done++;
+    savePending(pendingQueue().slice(1));done++;
    }catch(e){
     if(isNetworkError(e))break;
     notify(`Uma gravação pendente (${op.label||op.table}) foi recusada pelo Supabase e continua na fila: ${e.message||e}`);
@@ -152,7 +155,9 @@
    }
   }
   if(done)notify(`${done} gravação(ões) pendente(s) sincronizada(s) com a nuvem.`);
-  return{done,left:q.length};
+  return{done,left:pendingQueue().length};
+  })().finally(()=>{flushPromise=null});
+  return flushPromise;
  }
  // Grava na nuvem; sem internet, entra na fila pendente (avisado).
  // Erro do servidor (RLS, tabela ausente, validação) NÃO vira fila:
@@ -584,7 +589,7 @@
  ];
  pages.forEach(([id,title,sub])=>{if(!$('page-'+id))main.insertAdjacentHTML('beforeend',pageShell(id,title,sub))});
  // Hub: mantém a barra inferior principal intacta.
- const dashboard=$('page-dashboard');if(dashboard&&!$('sfModuleHub')){const hub=document.createElement('section');hub.className='sf-module-hub';hub.id='sfModuleHub';hub.innerHTML=`<div class="sf-module-hub-head"><div><span class="eyebrow">FERRAMENTAS ESPORTIVAS</span><h2>Central esportiva</h2></div><span class="pill-tag">Módulos 2.1</span></div><div class="sf-module-grid">${navItems.map(([id,ico,t,s])=>`<button type="button" class="sf-module-card" data-sf-page="${id}">${icon(ico)}<span><strong>${t}</strong><small>${s}</small></span></button>`).join('')}</div>`;const admin=dashboard.querySelector('.dashboard-admin-links');if(admin)admin.insertAdjacentElement('afterend',hub);else dashboard.append(hub)}
+ const dashboard=$('page-dashboard');if(dashboard&&!$('sfModuleHub')){const hub=document.createElement('section');hub.className='sf-module-hub';hub.id='sfModuleHub';hub.innerHTML=`<div class="sf-module-hub-head"><div><span class="eyebrow">FERRAMENTAS ESPORTIVAS</span><h2>Central esportiva</h2></div></div><div class="sf-module-grid">${navItems.map(([id,ico,t,s])=>`<button type="button" class="sf-module-card" data-sf-page="${id}">${icon(ico)}<span><strong>${t}</strong><small>${s}</small></span></button>`).join('')}</div>`;const admin=dashboard.querySelector('.dashboard-admin-links');if(admin)admin.insertAdjacentElement('afterend',hub);else dashboard.append(hub)}
  // Also expose the modules under the settings admin accordion and desktop navigation.
  const settingsStack=document.querySelector('#page-settings .settings-stack');if(settingsStack&&!$('sfModulesSettings')){const panel=document.createElement('details');panel.className='settings-accordion';panel.id='sfModulesSettings';panel.innerHTML=`<summary class="settings-summary">Central esportiva avançada</summary><div class="panel"><p class="eyebrow">MÓDULOS ADICIONAIS</p><div class="sf-module-grid">${navItems.map(([id,ico,t,s])=>`<button type="button" class="sf-module-card" data-sf-page="${id}">${icon(ico)}<span><strong>${t}</strong><small>${s}</small></span></button>`).join('')}</div></div>`;settingsStack.append(panel)}
  const side=$('sideNav');if(side&&!side.querySelector('[data-sf-page="sports-hub"]')){const b=document.createElement('button');b.className='nav-item';b.dataset.sfPage='sports-hub';b.innerHTML='<span>✦</span> Central esportiva';side.append(b)}
@@ -755,7 +760,7 @@ async function answerAssistant(question){
       if(x.video_path){try{media=await window.SF_DATA.createSignedUrl(x.video_path,3600)}catch{}}
       parts.push(`${x.name} (${x.modality||'Modalidade não informada'} · ${x.category})\n${x.description||'Sem descrição cadastrada.'}\nDuração: ${x.duration||'não informada'} · Indicação: ${x.positions||'Todas'}${media?'\nVídeo demonstrativo disponível na biblioteca.':''}${x.video_url?'\nLink externo cadastrado.':''}`);
     }
-    box.textContent=parts.join('\n\n')+'\n\nAs informações acima vêm dos registros publicados pelo Santa Força. Siga a demonstração e as orientações presenciais da equipe.';
+    box.textContent=parts.join('\n\n')+'\n\nAs informações acima vêm dos registros publicados pelo Santa Força. Siga as orientações publicadas e as orientações presenciais da equipe.';
     return;
   }
   if(/atleta|jogador|perfil|posi[cç][aã]o/.test(q)){
@@ -1028,7 +1033,11 @@ async function answerAssistant(question){
  // aviso dos lembretes de hoje dispara na hora marcada.
  setInterval(()=>{
   checkDueReminders();
-  if(document.getElementById('page-reminders')?.classList.contains('active'))renderReminders();
+  window.SF_REMINDERS=moduleData('reminders');
+  window.dispatchEvent(new CustomEvent('sf:reminders-updated',{detail:{count:window.SF_REMINDERS.length}}));
+  const active=document.getElementById('page-reminders')?.classList.contains('active');
+  const typing=active&&document.activeElement&&['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName);
+  if(active&&!typing)renderReminders();
  },60000)?.unref?.();
  // Build page data when a module card is opened.
  window.sfModulesV21={go,render,version:'2.3.0-nuvem'};

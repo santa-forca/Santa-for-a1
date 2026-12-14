@@ -607,8 +607,9 @@
     const appState = state();
     const account = window.SF_AUTH_USER;
     if (!appState || !account || account.demo) return;
-    if (busy) return;
+    if (busy) { setTimeout(loadCloudState, 800); return; }
     busy = true;
+    const loadUid = account.id;
     window.SF_CLOUD_READY = false;
     // Limpa o estado legado em memória assim que uma conta real entra. Isso evita
     // exibir por alguns instantes dados locais de outra conta enquanto a nuvem carrega.
@@ -646,6 +647,7 @@
         gamesQuery(account),
         listRemote("notices", { order: { column: "published_at", ascending: false }, limit: 100 })
       ]);
+      if (!window.SF_AUTH_USER || window.SF_AUTH_USER.id !== loadUid) return; // trocou de conta durante a carga
 
       if (athleteRes.status === "fulfilled") {
         appState.athletes = athleteRes.value.map(mapAthlete);
@@ -707,7 +709,9 @@
       renderGamesContainerState();
       renderNoticesContainerState();
       if (window.sfUIv2?.refresh) window.sfUIv2.refresh();
-      banner(`Dados sincronizados com o Supabase. ${student ? (account.athleteId ? "Você está vendo sua ficha e frequência, além dos conteúdos compartilhados." : "Sua conta está ativa. Agenda, jogos e comunicados compartilhados estão disponíveis; a ficha e a frequência aparecerão quando houver identificação segura do cadastro.") : "Cadastros, agenda e chamadas foram carregados do banco."}`, "success");
+      const allFailed=[athleteRes,trainingRes,attendanceRes,gameRes,noticeRes].every(r=>r.status==="rejected");
+      if (allFailed) { window.SF_CLOUD_READY=false; banner("Sem conexão com o servidor agora. Confira a internet e abra o aplicativo de novo.", "error"); }
+      else banner(`Dados sincronizados com o Supabase. ${student ? (account.athleteId ? "Você está vendo sua ficha e frequência, além dos conteúdos compartilhados." : "Sua conta está ativa. Agenda, jogos e comunicados compartilhados estão disponíveis; a ficha e a frequência aparecerão quando houver identificação segura do cadastro.") : "Cadastros, agenda e chamadas foram carregados do banco."}`, "success");
       window.dispatchEvent(new CustomEvent("sf:cloud-loaded", { detail: { role: account.role } }));
       window.SF_CLOUD_TRAININGS = appState.trainings;
       startAllRealtime();

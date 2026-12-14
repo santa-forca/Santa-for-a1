@@ -143,7 +143,7 @@
     const seen = new Set(store.seenTrainings);
     return currentTrainings.filter((t) => isUpcoming(t) && !seen.has(t.key));
   };
-  const unreadCount = () => unreadNotices().length + unreadTrainings().length + (window.SF_REMINDERS_UNREAD ? window.SF_REMINDERS_UNREAD() : 0);
+  const unreadCount = () => unreadNotices().length + (window.SF_REMINDERS_UNREAD ? window.SF_REMINDERS_UNREAD() : 0) + (window.SF_EVENTS_UNREAD ? window.SF_EVENTS_UNREAD() : unreadTrainings().length);
 
   /* ---------- badges do sininho (e dos itens de navegação já criados) ---------- */
   const BADGE_SELECTOR = [

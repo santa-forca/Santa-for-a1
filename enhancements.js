@@ -11,19 +11,30 @@
  let cloudDataReady=cloudSeed.length>0;
  const dismissedNotifications=new Set(); // avisos ocultados nesta sessão
  const readNoticeIds=new Set(); let noticeReadsLoaded=false;
+ const reminderReadKey=()=>window.SF_AUTH_USER?.id?'sf-reminders-read:'+window.SF_AUTH_USER.id:null;
+ const loadReminderReads=()=>{const k=reminderReadKey();if(!k)return;read(k,[]).forEach(id=>readNoticeIds.add(String(id)))};
+ const saveReminderReads=()=>{const k=reminderReadKey();if(k)write(k,[...readNoticeIds].filter(id=>/^(reminder|training|game):/.test(id)).slice(-300))};
+ window.addEventListener('sf:app-auth-ready',loadReminderReads);
+ window.addEventListener('sf:signed-out',()=>{readNoticeIds.clear();dismissedNotifications.clear();noticeReadsLoaded=false});
  const unreadCount=()=>visibleNotifications().filter(n=>!readNoticeIds.has(String(n.id))).length;
  async function loadNoticeReads(){const u=window.SF_AUTH_USER;if(!u||u.demo||!window.SF_AUTH?.getClient)return;try{const{data,error}=await window.SF_AUTH.getClient().from('notice_reads').select('notice_id').eq('user_id',u.id);if(error)throw error;readNoticeIds.clear();(data||[]).forEach(r=>readNoticeIds.add(String(r.notice_id)));noticeReadsLoaded=true;updateBadges()}catch(e){console.warn('notice_reads indisponível (migração pendente?)',e?.message||e)}}
- async function markNoticesRead(list){const u=window.SF_AUTH_USER;const ids=(list||[]).map(n=>n.id).filter(id=>id&&!readNoticeIds.has(String(id)));ids.forEach(id=>readNoticeIds.add(String(id)));updateBadges();const noticeIds=ids.filter(id=>!String(id).startsWith('reminder:'));if(!u||u.demo||!noticeIds.length||!window.SF_AUTH?.getClient)return;try{const rows=noticeIds.map(id=>({user_id:u.id,notice_id:id}));const{error}=await window.SF_AUTH.getClient().from('notice_reads').upsert(rows,{onConflict:'user_id,notice_id'});if(error)throw error}catch(e){console.warn('Não foi possível gravar lidas na conta',e?.message||e)}}
+ async function markNoticesRead(list){const u=window.SF_AUTH_USER;const ids=(list||[]).map(n=>n.id).filter(id=>id&&!readNoticeIds.has(String(id)));ids.forEach(id=>readNoticeIds.add(String(id)));saveReminderReads();updateBadges();const noticeIds=ids.filter(id=>!/^(reminder|training|game):/.test(String(id)));if(!u||u.demo||!noticeIds.length||!window.SF_AUTH?.getClient)return;try{const rows=noticeIds.map(id=>({user_id:u.id,notice_id:id}));const{error}=await window.SF_AUTH.getClient().from('notice_reads').upsert(rows,{onConflict:'user_id,notice_id'});if(error)throw error}catch(e){console.warn('Não foi possível gravar lidas na conta',e?.message||e)}}
  window.addEventListener('sf:app-auth-ready',loadNoticeReads);window.addEventListener('sf:authenticated',loadNoticeReads);
  const isAdmin=()=>window.SF_AUTH_USER?.role==='admin';
  const noticeKey=n=>String(n?.id||[n?.title,n?.body,n?.publishedAt||n?.date].join('|'));
  const noticeTime=n=>{const v=Date.parse(n?.publishedAt||'');return Number.isFinite(v)?v:0};
  const sortedNotices=list=>(Array.isArray(list)?list:[]).filter(n=>n&&typeof n==='object').slice().sort((a,b)=>noticeTime(b)-noticeTime(a));
  const reminderNotifications=()=>(Array.isArray(window.SF_REMINDERS)?window.SF_REMINDERS:[]).map(r=>({id:'reminder:'+r.id,title:r.title,body:r.body||[r.kind,r.date?r.date.split('-').reverse().join('/'):'' ,r.time].filter(Boolean).join(' · '),date:r.date?r.date.split('-').reverse().join('/'):'',publishedAt:r.createdAt||'',kindLabel:'Lembrete do ADM · some em 24h'}));
- const visibleNotifications=()=>{const seen=new Set();return sortedNotices([...(state.notifications.length?state.notifications:state.notices),...reminderNotifications()]).filter(n=>{const k=noticeKey(n);if(seen.has(k)||dismissedNotifications.has(k))return false;seen.add(k);return true})};
+ const eventNotifications=()=>{const today=new Date();const key=[today.getFullYear(),String(today.getMonth()+1).padStart(2,'0'),String(today.getDate()).padStart(2,'0')].join('-');
+  const fmt=d=>d?d.split('-').reverse().join('/'):'';
+  const trainings=(state.trainings||[]).filter(t=>t.date&&t.date>=key&&!t.archivedAt).map(t=>({id:'training:'+t.id,title:t.name||'Treinamento',body:[fmt(t.date),t.time,t.place].filter(Boolean).join(' · '),date:fmt(t.date),publishedAt:t.createdAt||'',kindLabel:'Calendário · Treino'}));
+  const games=(state.games||[]).filter(g=>g.date&&g.date>=key).map(g=>({id:'game:'+g.id,title:'Jogo: Santa Força × '+(g.opponent||'Adversário'),body:[fmt(g.date),g.time,g.place].filter(Boolean).join(' · '),date:fmt(g.date),publishedAt:g.createdAt||'',kindLabel:'Calendário · Jogo'}));
+  return [...trainings,...games]};
+ const visibleNotifications=()=>{const seen=new Set();return sortedNotices([...(state.notifications.length?state.notifications:state.notices),...reminderNotifications(),...eventNotifications()]).filter(n=>{const k=noticeKey(n);if(seen.has(k)||dismissedNotifications.has(k))return false;seen.add(k);return true})};
+ window.SF_EVENTS_UNREAD=()=>eventNotifications().filter(n=>!readNoticeIds.has(String(n.id))&&!dismissedNotifications.has(noticeKey(n))).length;
  window.SF_REMINDERS_UNREAD=()=>reminderNotifications().filter(n=>!readNoticeIds.has(String(n.id))&&!dismissedNotifications.has(noticeKey(n))).length;
  window.addEventListener('sf:reminders-updated',()=>{renderNotifications()});
- function updateBadges(){const count=noticeReadsLoaded?unreadCount():visibleNotifications().length;document.querySelectorAll('[data-page="notifications"],[data-page="notices"]').forEach(b=>{if(!b.querySelector('.sf-nav-badge')){const badge=document.createElement('i');badge.className='sf-nav-badge';badge.dataset.badgeFor=b.dataset.page;badge.hidden=true;b.append(badge)}});document.querySelectorAll('#topNotificationCount,#dashboardNotificationCount,[data-badge-for]').forEach(badge=>{badge.textContent=count>99?'99+':String(count);badge.hidden=count===0})}
+ function updateBadges(){if(window.sfAvisosUI){window.dispatchEvent(new Event('sf:reminders-updated'));return}const count=noticeReadsLoaded?unreadCount():visibleNotifications().length;document.querySelectorAll('[data-page="notifications"],[data-page="notices"]').forEach(b=>{if(!b.querySelector('.sf-nav-badge')){const badge=document.createElement('i');badge.className='sf-nav-badge';badge.dataset.badgeFor=b.dataset.page;badge.hidden=true;b.append(badge)}});document.querySelectorAll('#topNotificationCount,#dashboardNotificationCount,[data-badge-for]').forEach(badge=>{badge.textContent=count>99?'99+':String(count);badge.hidden=count===0})}
  // Confirmação sem confirm/alert/prompt nativos: usa o sfConfirm global quando
  // ele existir; sem ele, cai num <dialog> próprio (preto/azul/branco).
  const askConfirm=async message=>{if(typeof window.sfConfirm==='function'){try{return !!(await window.sfConfirm(message))}catch{return false}}return sfDialog(message,false)};
@@ -197,7 +208,7 @@
    const style=document.createElement('style');style.textContent=`
     #sfPhotoCropper{position:fixed;inset:0;z-index:100000;background:rgba(3,6,12,.92);display:grid;place-items:center;padding:18px}
     #sfPhotoCropper[hidden]{display:none!important}
-    .sf-crop-card{width:min(94vw,380px);background:#0b1220;border:1px solid #2e609c;border-radius:20px;padding:20px;color:#fff;text-align:center}
+    .sf-crop-card{width:min(94vw,380px);max-height:94dvh;overflow-y:auto;background:#0b1220;border:1px solid #2e609c;border-radius:20px;padding:20px;color:#fff;text-align:center}
     .sf-crop-card h3{margin:0 0 6px;font:600 22px Oswald,sans-serif}
     .sf-crop-card p{margin:0 0 16px;color:#9fc3f2;font-size:13px;line-height:1.5}
     .sf-crop-view{position:relative;width:min(76vw,300px);aspect-ratio:1;margin:0 auto;border-radius:50%;overflow:hidden;border:3px solid #2f7fe0;background:#000;touch-action:none;cursor:grab}
@@ -246,12 +257,12 @@
    x=V/2-cx*base*zoom;y=V/2-cy*base*zoom;clamp()}
   zoomInput.oninput=()=>setZoom(Number(zoomInput.value));
   const close=value=>{overlay.hidden=true;resolve(value)};
-  $('sfCropCancel').onclick=()=>close(null);
+  $('sfCropCancel').onclick=()=>close(null);overlay.onkeydown=e=>{if(e.key==='Escape')close(null)};overlay.tabIndex=-1;overlay.focus();
   $('sfCropOk').onclick=()=>{
    const size=V/(base*zoom),canvas=document.createElement('canvas');
    canvas.width=640;canvas.height=640;
    canvas.getContext('2d').drawImage(img,-x/(base*zoom),-y/(base*zoom),size,size,0,0,640,640);
-   close(canvas.toDataURL('image/jpeg',.82))};
+   let quality=.82,dataUrl=canvas.toDataURL('image/jpeg',quality);while(dataUrl.length>390000&&quality>.35){quality-=.12;dataUrl=canvas.toDataURL('image/jpeg',quality)}close(dataUrl)};
  })}
  const photoInput=$('profilePhoto');if(photoInput){$('profilePhotoTrigger').onclick=()=>photoInput.click();photoInput.onchange=async e=>{const file=e.target.files?.[0];if(!file)return;try{const img=await loadProfileImageFile(file);const data=await openPhotoCropper(img);if(!data)return;pendingPhoto=data;$('profilePhotoPreview').src=data;$('profilePhotoPreview').classList.add('visible');$('profileEditor').hidden=false;$('profileEditor').scrollIntoView({behavior:'smooth',block:'start'});toast('Foto ajustada. Salve o perfil para confirmar.')}catch(err){toast(err.message)}finally{e.target.value=''}}}
  $('removeProfilePhoto')?.addEventListener('click',()=>{pendingPhoto='';$('profilePhotoPreview').removeAttribute('src');$('profilePhotoPreview').classList.remove('visible');toast('Foto removida da edição. Salve para confirmar.')});
