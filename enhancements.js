@@ -75,6 +75,80 @@
  function currentAccount(){const auth=window.SF_AUTH_USER||null;return auth?{id:auth.id,role:auth.role,name:auth.displayName||auth.fullName||auth.nickname||'Atleta'}:{id:'',role:'guest',name:''}}
  function profileDefaults(){const a=currentAccount();return {nickname:a.name,fullName:a.name,number:'',position:'',bio:'',photo:'',role:a.role,updatedAt:null}}
  function profileStorageKey(){const a=currentAccount();return a.id?'sf-profile:'+a.id:'sf-profile:guest'}
+
+ // ---- Perfil na conta (Supabase) -------------------------------------
+ // O perfil (foto, nickname, nome, número, posição, bio) é gravado em
+ // public.profiles, ligado ao user_id. O localStorage vira só cache:
+ // desinstalar o app ou trocar de celular não apaga mais o perfil.
+ // Estatísticas (vitórias/pontos/partidas) derivam dos jogos, que já
+ // vêm da nuvem via setCloudData — nada manual para sincronizar aqui.
+ const PROFILE_COLUMNS='nickname,full_name,display_name,jersey_number,position,bio,photo_data,updated_at';
+ const PROFILE_COLUMNS_SEM_FOTO='nickname,full_name,display_name,jersey_number,position,bio,updated_at';
+ const isMissingColumnError=err=>err?.code==='42703'||err?.code==='PGRST204'||/column .* does not exist|could not find the .* column/i.test(String(err?.message||''));
+ async function supabaseClient(){try{return window.SF_AUTH?.getClient?await window.SF_AUTH.getClient():null}catch{return null}}
+ function profileToRow(p){const num=String(p.number??'').trim();return{nickname:p.nickname||'',full_name:p.fullName||'',display_name:p.fullName||p.nickname||'',jersey_number:/^\d{1,3}$/.test(num)?Number(num):null,position:p.position||'',bio:String(p.bio||'').slice(0,240),photo_data:p.photo||null,updated_at:new Date().toISOString()}}
+ function rowToProfile(row){if(!row)return null;return{nickname:row.nickname||'',fullName:row.full_name||row.display_name||'',number:row.jersey_number==null?'':String(row.jersey_number),position:row.position||'',bio:row.bio||'',photo:row.photo_data||'',updatedAt:row.updated_at||null}}
+ const profileHasData=p=>!!(p&&(p.photo||p.bio||p.position||p.number||(p.nickname&&p.nickname!=='Atleta')));
+ async function fetchCloudProfile(userId){
+  const client=await supabaseClient();if(!client||!userId)return null;
+  let {data,error}=await client.from('profiles').select(PROFILE_COLUMNS).eq('user_id',userId).maybeSingle();
+  if(error&&isMissingColumnError(error))({data,error}=await client.from('profiles').select(PROFILE_COLUMNS_SEM_FOTO).eq('user_id',userId).maybeSingle());
+  if(error)throw error;
+  return rowToProfile(data);
+ }
+ async function saveCloudProfile(profile){
+  const account=currentAccount();
+  if(!account.id)throw new Error('sem conta conectada');
+  const client=await supabaseClient();
+  if(!client)throw new Error('Supabase indisponível');
+  const row=profileToRow(profile);
+  if(row.photo_data&&row.photo_data.length>400000)throw new Error('foto grande demais para salvar na conta');
+  let {data,error}=await client.from('profiles').update(row).eq('user_id',account.id).select('user_id');
+  let photoSaved=true;
+  if(error&&isMissingColumnError(error)){ // migração da foto ainda não rodada
+   const {photo_data,...semFoto}=row;
+   ({data,error}=await client.from('profiles').update(semFoto).eq('user_id',account.id).select('user_id'));
+   photoSaved=false;
+  }
+  if(error)throw error;
+  if(!data||!data.length)throw new Error('perfil da conta não encontrado no banco');
+  return {photoSaved};
+ }
+ let cloudProfileSyncFor='',cloudProfileSyncPromise=null;
+ function syncProfileFromCloud(force=false){
+  const account=currentAccount();
+  if(!account.id)return Promise.resolve(false);
+  if(!force&&cloudProfileSyncFor===account.id&&cloudProfileSyncPromise)return cloudProfileSyncPromise;
+  cloudProfileSyncFor=account.id;
+  cloudProfileSyncPromise=(async()=>{
+   try{
+    const cloud=await fetchCloudProfile(account.id);
+    if(!cloud)return false;
+    const local=read(profileStorageKey(),null);
+    const localTime=Date.parse(local?.updatedAt||'')||0;
+    const cloudTime=Date.parse(cloud.updatedAt||'')||0;
+    if(profileHasData(local)&&localTime>cloudTime){
+     // Salvou neste aparelho mais recentemente (ex.: estava offline):
+     // a cópia local vence e é enviada para a conta.
+     await saveCloudProfile({...profileDefaults(),...local}).catch(()=>{});
+     return false;
+    }
+    if(!profileHasData(cloud)&&profileHasData(local)){
+     // Conta ainda sem perfil gravado: sobe o que já existe no aparelho.
+     await saveCloudProfile({...profileDefaults(),...local}).catch(()=>{});
+     return false;
+    }
+    const merged={...profileDefaults(),...cloud,role:account.role};
+    write(profileStorageKey(),merged);
+    state.profile=merged;
+    if($('profileEditor')?.hidden!==false)loadProfile(); // não atropela edição aberta
+    return true;
+   }catch(err){console.warn('Perfil da conta indisponível; usando cópia do aparelho.',err);return false}
+  })();
+  return cloudProfileSyncPromise;
+ }
+ window.addEventListener('sf:app-auth-ready',()=>syncProfileFromCloud(true));
+ window.addEventListener('sf:authenticated',()=>syncProfileFromCloud(true));
  let pendingPhoto=null;
  function loadProfile(){
   const nicknameInput=$('profileNickname');if(!nicknameInput)return;
@@ -98,6 +172,7 @@
   $('profileWins').textContent=completed.filter(game=>Number(game.us)>Number(game.them)).length;
   $('profilePoints').textContent=completed.reduce((sum,game)=>sum+(Number(game.us)||0),0);$('profileMatches').textContent=completed.length;
   if($('profileEditor'))$('profileEditor').hidden=true;
+  syncProfileFromCloud();
  }
  $('editProfileButton').addEventListener('click',()=>{$('profileEditor').hidden=false;$('profileEditor').scrollIntoView({behavior:'smooth',block:'start'})});
  function compressProfileImage(file){return new Promise((resolve,reject)=>{if(!file.type.match(/^image\/(jpeg|png|webp)$/))return reject(new Error('Use uma imagem JPG, PNG ou WebP.'));if(file.size>8*1024*1024)return reject(new Error('A imagem original deve ter até 8 MB.'));const reader=new FileReader();reader.onerror=()=>reject(new Error('Não foi possível ler a imagem.'));reader.onload=()=>{const img=new Image();img.onerror=()=>reject(new Error('Arquivo de imagem inválido.'));img.onload=()=>{const max=640,scale=Math.min(1,max/Math.max(img.width,img.height)),canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(img.width*scale));canvas.height=Math.max(1,Math.round(img.height*scale));const ctx=canvas.getContext('2d');ctx.drawImage(img,0,0,canvas.width,canvas.height);resolve(canvas.toDataURL('image/jpeg',.78))};img.src=reader.result};reader.readAsDataURL(file)})}
@@ -105,7 +180,7 @@
  $('removeProfilePhoto')?.addEventListener('click',()=>{pendingPhoto='';$('profilePhotoPreview').removeAttribute('src');$('profilePhotoPreview').classList.remove('visible');toast('Foto removida da edição. Salve para confirmar.')});
  $('profileBio')?.addEventListener('input',e=>$('profileBioCount').textContent=String(e.target.value.length));
  $('profileCancel')?.addEventListener('click',loadProfile);
- $('saveProfile')?.addEventListener('click',()=>{const nickname=$('profileNickname').value.trim(),fullName=$('profileFullName').value.trim(),number=$('profileNumber').value.trim();if(!nickname){toast('Informe um nickname.');$('profileNickname').focus();return}if(number&&!/^\d{1,3}$/.test(number)){toast('O número da camisa deve ter até 3 dígitos.');$('profileNumber').focus();return}const next={...state.profile,nickname,fullName,number,position:$('profilePosition').value,bio:$('profileBio').value.trim().slice(0,240),photo:pendingPhoto||'',role:currentAccount().role,updatedAt:new Date().toISOString()};if(write(profileStorageKey(),next)){state.profile=next;loadProfile();if(window.renderDashboard)window.renderDashboard();toast('Perfil salvo neste aparelho.')}});
+ $('saveProfile')?.addEventListener('click',async()=>{const nickname=$('profileNickname').value.trim(),fullName=$('profileFullName').value.trim(),number=$('profileNumber').value.trim();if(!nickname){toast('Informe um nickname.');$('profileNickname').focus();return}if(number&&!/^\d{1,3}$/.test(number)){toast('O número da camisa deve ter até 3 dígitos.');$('profileNumber').focus();return}const next={...state.profile,nickname,fullName,number,position:$('profilePosition').value,bio:$('profileBio').value.trim().slice(0,240),photo:pendingPhoto||'',role:currentAccount().role,updatedAt:new Date().toISOString()};if(!write(profileStorageKey(),next))return;state.profile=next;loadProfile();if(window.renderDashboard)window.renderDashboard();const btn=$('saveProfile');if(btn)btn.disabled=true;try{const result=await saveCloudProfile(next);cloudProfileSyncFor=currentAccount().id;toast(result.photoSaved?'Perfil salvo na sua conta.':'Perfil salvo na sua conta, mas a foto ficou só neste aparelho.')}catch(err){console.warn('Falha ao salvar perfil na conta',err);toast('Sem conexão com a conta: o perfil ficou salvo só neste aparelho.')}finally{if(btn)btn.disabled=false}});
  function renderNotifications(){const box=$('notificationList');if(!box)return;const all=visibleNotifications();box.innerHTML=all.length?all.map(n=>`<article class="notice-card"><h3>${esc(n.title)}</h3><p>${esc(n.body)}</p><small>${esc(n.date||'Aviso')} · Comunicado do ADM</small></article>`).join(''):(cloudDataReady?'<div class="empty-state">Você não tem notificações por enquanto.</div>':'<div class="empty-state">Carregando avisos…</div>');updateBadges()}
  $('clearNotifications').onclick=()=>{visibleNotifications().forEach(n=>dismissedNotifications.add(noticeKey(n)));renderNotifications();toast('Avisos ocultados nesta sessão. Os comunicados continuam no mural.');};
  // Chat da demonstração: grupo + destino individual autorizado (ADM Gustavo).
@@ -141,6 +216,6 @@
  document.querySelectorAll('[data-go=profile]').forEach(b=>b.addEventListener('click',()=>setTimeout(loadProfile,0)));
  document.querySelectorAll('[data-go=chat]').forEach(b=>b.addEventListener('click',()=>{showPage('chat');if(chatPanel){chatPanel.hidden=false;chatPanel.classList.add('open')}}));
 function setCloudData(data){if(!data||typeof data!=='object')return;cloudDataReady=true;if(Array.isArray(data.trainings))state.trainings=data.trainings.filter(x=>x&&typeof x==='object');if(Array.isArray(data.games))state.games=data.games.filter(x=>x&&typeof x==='object');if(Array.isArray(data.notices)){state.notices=data.notices.filter(x=>x&&typeof x==='object');state.notifications=state.notices.map(n=>({id:n.id,title:n.title,body:n.body,date:n.date,publishedAt:n.publishedAt}))}else if(Array.isArray(data.notifications))state.notifications=data.notifications.filter(x=>x&&typeof x==='object');if(!state.notices.length&&!state.notifications.length)dismissedNotifications.clear();renderCalendar();renderGames();renderNotices();renderNotifications();updateBadges();if($('page-profile')?.classList.contains('active')&&$('profileEditor')?.hidden)loadProfile()}
-window.sfEnhancements={renderCalendar,renderGames,renderNotices,renderNotifications,loadProfile,setCloudData,updateBadges};window.addEventListener("sf:data-restored",()=>{state.profile=read("sf-profile",{nickname:"Atleta",number:"",position:"",bio:"",photo:""});state.membership=read("sf-membership",{group:true,direct:true});renderCalendar();renderGames();renderNotices();renderNotifications();loadProfile()});
+window.sfEnhancements={renderCalendar,renderGames,renderNotices,renderNotifications,loadProfile,setCloudData,updateBadges,syncProfileFromCloud,saveCloudProfile};window.addEventListener("sf:data-restored",()=>{state.profile=read("sf-profile",{nickname:"Atleta",number:"",position:"",bio:"",photo:""});state.membership=read("sf-membership",{group:true,direct:true});renderCalendar();renderGames();renderNotices();renderNotifications();loadProfile()});
  renderCalendar();renderGames();renderNotices();renderNotifications();loadProfile();
 })();
