@@ -183,8 +183,77 @@
   syncProfileFromCloud();
  }
  $('editProfileButton').addEventListener('click',()=>{$('profileEditor').hidden=false;$('profileEditor').scrollIntoView({behavior:'smooth',block:'start'})});
- function compressProfileImage(file){return new Promise((resolve,reject)=>{if(!file.type.match(/^image\/(jpeg|png|webp)$/))return reject(new Error('Use uma imagem JPG, PNG ou WebP.'));if(file.size>8*1024*1024)return reject(new Error('A imagem original deve ter até 8 MB.'));const reader=new FileReader();reader.onerror=()=>reject(new Error('Não foi possível ler a imagem.'));reader.onload=()=>{const img=new Image();img.onerror=()=>reject(new Error('Arquivo de imagem inválido.'));img.onload=()=>{const max=640,scale=Math.min(1,max/Math.max(img.width,img.height)),canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(img.width*scale));canvas.height=Math.max(1,Math.round(img.height*scale));const ctx=canvas.getContext('2d');ctx.drawImage(img,0,0,canvas.width,canvas.height);resolve(canvas.toDataURL('image/jpeg',.78))};img.src=reader.result};reader.readAsDataURL(file)})}
- const photoInput=$('profilePhoto');if(photoInput){$('profilePhotoTrigger').onclick=()=>photoInput.click();photoInput.onchange=async e=>{const file=e.target.files?.[0];if(!file)return;try{const data=await compressProfileImage(file);pendingPhoto=data;$('profilePhotoPreview').src=data;$('profilePhotoPreview').classList.add('visible');$('profileEditor').hidden=false;$('profileEditor').scrollIntoView({behavior:'smooth',block:'start'});toast('Foto preparada. Salve o perfil para confirmar.')}catch(err){toast(err.message)}finally{e.target.value=''}}}
+ // Editor de foto de perfil estilo Instagram: arrastar para escolher a
+ // área, zoom com o controle (ou pinça), prévia redonda igual ao perfil.
+ function loadProfileImageFile(file){return new Promise((resolve,reject)=>{
+  if(!file.type.match(/^image\/(jpeg|png|webp)$/))return reject(new Error('Use uma imagem JPG, PNG ou WebP.'));
+  if(file.size>8*1024*1024)return reject(new Error('A imagem original deve ter até 8 MB.'));
+  const reader=new FileReader();reader.onerror=()=>reject(new Error('Não foi possível ler a imagem.'));
+  reader.onload=()=>{const img=new Image();img.onerror=()=>reject(new Error('Arquivo de imagem inválido.'));img.onload=()=>resolve(img);img.src=reader.result};
+  reader.readAsDataURL(file)})}
+ function openPhotoCropper(img){return new Promise(resolve=>{
+  let overlay=$('sfPhotoCropper');
+  if(!overlay){
+   const style=document.createElement('style');style.textContent=`
+    #sfPhotoCropper{position:fixed;inset:0;z-index:100000;background:rgba(3,6,12,.92);display:grid;place-items:center;padding:18px}
+    #sfPhotoCropper[hidden]{display:none!important}
+    .sf-crop-card{width:min(94vw,380px);background:#0b1220;border:1px solid #2e609c;border-radius:20px;padding:20px;color:#fff;text-align:center}
+    .sf-crop-card h3{margin:0 0 6px;font:600 22px Oswald,sans-serif}
+    .sf-crop-card p{margin:0 0 16px;color:#9fc3f2;font-size:13px;line-height:1.5}
+    .sf-crop-view{position:relative;width:min(76vw,300px);aspect-ratio:1;margin:0 auto;border-radius:50%;overflow:hidden;border:3px solid #2f7fe0;background:#000;touch-action:none;cursor:grab}
+    .sf-crop-view:active{cursor:grabbing}
+    .sf-crop-view img{position:absolute;max-width:none;user-select:none;-webkit-user-drag:none;pointer-events:none}
+    .sf-crop-zoom{display:flex;align-items:center;gap:12px;margin:18px 4px 4px;color:#9fc3f2;font-size:18px}
+    .sf-crop-zoom input{flex:1;accent-color:#2f7fe0}
+    .sf-crop-actions{display:flex;gap:10px;margin-top:16px}
+    .sf-crop-actions button{flex:1;min-height:50px;border-radius:13px;font-weight:800;font-size:14px;cursor:pointer}
+    .sf-crop-cancel{background:transparent;border:1px solid #2e609c;color:#fff}
+    .sf-crop-ok{background:#1769d6;border:1px solid #2f7fe0;color:#fff}`;
+   document.head.append(style);
+   overlay=document.createElement('div');overlay.id='sfPhotoCropper';overlay.hidden=true;
+   overlay.innerHTML=`<div class="sf-crop-card" role="dialog" aria-modal="true" aria-label="Ajustar foto de perfil">
+    <h3>Ajustar foto</h3><p>Arraste a foto para escolher a melhor área e use o zoom para aproximar ou afastar.</p>
+    <div class="sf-crop-view" id="sfCropView"><img id="sfCropImg" alt=""></div>
+    <div class="sf-crop-zoom"><span>−</span><input id="sfCropZoom" type="range" min="1" max="3" step="0.01" value="1" aria-label="Zoom da foto"><span>+</span></div>
+    <div class="sf-crop-actions"><button type="button" class="sf-crop-cancel" id="sfCropCancel">Cancelar</button>
+    <button type="button" class="sf-crop-ok" id="sfCropOk">Usar esta foto</button></div></div>`;
+   document.body.append(overlay);
+  }
+  const view=$('sfCropView'),image=$('sfCropImg'),zoomInput=$('sfCropZoom');
+  image.src=img.src;zoomInput.value='1';overlay.hidden=false;
+  const V=view.clientWidth||300;
+  const base=Math.max(V/img.naturalWidth,V/img.naturalHeight);
+  let zoom=1,x=(V-img.naturalWidth*base)/2,y=(V-img.naturalHeight*base)/2;
+  const clamp=()=>{const w=img.naturalWidth*base*zoom,h=img.naturalHeight*base*zoom;
+   x=Math.min(0,Math.max(V-w,x));y=Math.min(0,Math.max(V-h,y));
+   image.style.width=w+'px';image.style.height=h+'px';
+   image.style.left=x+'px';image.style.top=y+'px'};
+  clamp();
+  const pointers=new Map();let lastPinch=0;
+  view.onpointerdown=e=>{view.setPointerCapture(e.pointerId);pointers.set(e.pointerId,{x:e.clientX,y:e.clientY})};
+  view.onpointermove=e=>{if(!pointers.has(e.pointerId))return;const prev=pointers.get(e.pointerId);
+   pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+   if(pointers.size===1){x+=e.clientX-prev.x;y+=e.clientY-prev.y;clamp()}
+   else if(pointers.size===2){const pts=[...pointers.values()];
+    const dist=Math.hypot(pts[0].x-pts[1].x,pts[0].y-pts[1].y);
+    if(lastPinch>0)setZoom(zoom*dist/lastPinch);lastPinch=dist}};
+  const release=e=>{pointers.delete(e.pointerId);if(pointers.size<2)lastPinch=0};
+  view.onpointerup=release;view.onpointercancel=release;
+  function setZoom(next){
+   const clampedZoom=Math.min(3,Math.max(1,next));
+   const cx=(V/2-x)/(base*zoom),cy=(V/2-y)/(base*zoom);
+   zoom=clampedZoom;zoomInput.value=String(zoom);
+   x=V/2-cx*base*zoom;y=V/2-cy*base*zoom;clamp()}
+  zoomInput.oninput=()=>setZoom(Number(zoomInput.value));
+  const close=value=>{overlay.hidden=true;resolve(value)};
+  $('sfCropCancel').onclick=()=>close(null);
+  $('sfCropOk').onclick=()=>{
+   const size=V/(base*zoom),canvas=document.createElement('canvas');
+   canvas.width=640;canvas.height=640;
+   canvas.getContext('2d').drawImage(img,-x/(base*zoom),-y/(base*zoom),size,size,0,0,640,640);
+   close(canvas.toDataURL('image/jpeg',.82))};
+ })}
+ const photoInput=$('profilePhoto');if(photoInput){$('profilePhotoTrigger').onclick=()=>photoInput.click();photoInput.onchange=async e=>{const file=e.target.files?.[0];if(!file)return;try{const img=await loadProfileImageFile(file);const data=await openPhotoCropper(img);if(!data)return;pendingPhoto=data;$('profilePhotoPreview').src=data;$('profilePhotoPreview').classList.add('visible');$('profileEditor').hidden=false;$('profileEditor').scrollIntoView({behavior:'smooth',block:'start'});toast('Foto ajustada. Salve o perfil para confirmar.')}catch(err){toast(err.message)}finally{e.target.value=''}}}
  $('removeProfilePhoto')?.addEventListener('click',()=>{pendingPhoto='';$('profilePhotoPreview').removeAttribute('src');$('profilePhotoPreview').classList.remove('visible');toast('Foto removida da edição. Salve para confirmar.')});
  $('profileBio')?.addEventListener('input',e=>$('profileBioCount').textContent=String(e.target.value.length));
  $('profileCancel')?.addEventListener('click',loadProfile);
