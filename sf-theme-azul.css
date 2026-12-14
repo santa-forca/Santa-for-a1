@@ -522,3 +522,19 @@ input::placeholder,textarea::placeholder{color:#a9bcd2!important}
 .primary-btn:hover{color:#04101e!important}
 .dashboard-stat-card>span,.stat-card span{font-size:9px!important}
 .bottom-nav button small{font-size:9px!important}
+
+/* Logo encaixada perfeitamente no círculo (topo, login e perfil) */
+.brand-mark, .brand-mark.small, .login-emblem {
+  border-radius: 50% !important;
+  overflow: hidden !important;
+  padding: 0 !important;
+  aspect-ratio: 1 / 1;
+}
+.brand-mark img, .mobile-brand img, .login-emblem img {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: cover !important;
+  padding: 0 !important;
+  border-radius: 50%;
+  display: block;
+}
