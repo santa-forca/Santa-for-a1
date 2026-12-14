@@ -1,12 +1,72 @@
-const CACHE_NAME = "santa-forca-shell-v306";
-const PRECACHE = ["./", "./index.html", "./styles.css", "./app.js", "./enhancements.js", "./ui-v2.js", "./ui-v2.css", "./brand.svg", "./hero-banner.svg", "./santa-forca-dunk-crest.png", "./santa-forca-app-icon.png", "./manifest.webmanifest", "./modules-v21.js", "./santa-forca-paraiba-crest.png", "./supabase-config.js", "./auth-supabase.js", "./sf-data-supabase.js", "./sf-cloud-app.js", "./theme-customizer.js", "./MIGRACAO-2.2.1-TABELAS-AUSENTES.sql", "./MIGRACAO-2.2.6-PERFIS-BIBLIOTECA.sql", "./MIGRACAO-3.0.sql", "./AUTHENTICATION_SETUP.md"];
+// Santa Força — service worker
+//
+// Estratégia anti-versão-velha:
+// 1) NETWORK-FIRST para tudo do próprio domínio (HTML, JS, CSS, tema, logo,
+//    manifest): com internet, o navegador sempre busca a versão nova no
+//    servidor (cache: "no-store", ignorando também o cache HTTP) e só usa o
+//    cache como reserva offline. Assim, avisos/tema/logo novos chegam mesmo
+//    se alguém esquecer de subir a versão do cache abaixo.
+// 2) Cache versionado: a cada publicação, suba CACHE_NAME (v307 -> v308...).
+//    Na ativação, todos os caches antigos são apagados.
+// 3) Supabase/Realtime NUNCA passa pelo cache: qualquer chamada cross-origin,
+//    qualquer método != GET e qualquer rota da API do Supabase vai direto
+//    para a rede, sem respondWith e sem gravar nada.
+const CACHE_NAME = "santa-forca-shell-v308";
+
+// Somente o shell do app. Nada de .sql/.md: além de não servirem offline,
+// um arquivo ausente derrubava o cache.addAll inteiro e o SW novo nunca
+// instalava — o app ficava preso na versão velha.
+const PRECACHE = [
+  "./",
+  "./index.html",
+  "./styles.css",
+  "./app.js",
+  "./enhancements.js",
+  "./ui-v2.js",
+  "./ui-v2.css",
+  "./brand.svg",
+  "./hero-banner.svg",
+  "./santa-forca-dunk-crest.png",
+  "./santa-forca-app-icon.png",
+  "./santa-forca-paraiba-crest.png",
+  "./manifest.webmanifest",
+  "./modules-v21.js",
+  "./supabase-config.js",
+  "./auth-supabase.js",
+  "./sf-data-supabase.js",
+  "./sf-cloud-app.js",
+  "./sf-v224-repair.js",
+  "./theme-customizer.js",
+  "./sf-controls.js",
+  "./sf-avisos-ui.js",
+  "./sf-theme-azul.css",
+  "./register-sw.js",
+  "./santa-forca-logo.png",
+  "./santa-forca-simbolo.png",
+];
+
+const SUPABASE_PATHS = ["/auth/v1/", "/rest/v1/", "/realtime/v1/", "/storage/v1/", "/functions/v1/"];
+
+function isSupabaseOrRealtime(url) {
+  if (url.protocol === "ws:" || url.protocol === "wss:") return true;
+  const host = url.hostname.toLowerCase();
+  if (host.endsWith(".supabase.co") || host.endsWith(".supabase.in") || host.includes("supabase")) return true;
+  return SUPABASE_PATHS.some(path => url.pathname.includes(path));
+}
+
 self.addEventListener("install", event => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE_NAME);
-    await cache.addAll(PRECACHE);
+    // cache: "reload" força buscar no servidor, sem reaproveitar cópia
+    // velha do cache HTTP. allSettled: um asset que falhe não impede a
+    // instalação da versão nova (ele entra depois, via fetch network-first).
+    await Promise.allSettled(
+      PRECACHE.map(url => cache.add(new Request(url, { cache: "reload" })))
+    );
     await self.skipWaiting();
   })());
 });
+
 self.addEventListener("activate", event => {
   event.waitUntil((async () => {
     const keys = await caches.keys();
@@ -14,39 +74,48 @@ self.addEventListener("activate", event => {
     await self.clients.claim();
   })());
 });
+
+// Permite à página pedir ativação imediata de uma versão aguardando.
+self.addEventListener("message", event => {
+  if (event.data && event.data.type === "SKIP_WAITING") self.skipWaiting();
+});
+
 self.addEventListener("fetch", event => {
   const request = event.request;
+
+  // Escrita (POST/PATCH/DELETE...) e pedidos parciais (mídia) vão direto.
   if (request.method !== "GET") return;
+  if (request.headers.has("range")) return;
+
   const url = new URL(request.url);
+
+  // Supabase (auth/rest/storage/functions) e Realtime: nunca cachear,
+  // nunca interceptar — a rede responde direto, sempre com dado atual.
+  if (isSupabaseOrRealtime(url)) return;
+
+  // Qualquer outro domínio (CDN etc.) também fica fora do cache.
   if (url.origin !== self.location.origin) return;
+
   const isNavigation = request.mode === "navigate" || request.destination === "document";
-  if (isNavigation) {
-    event.respondWith((async () => {
-      try {
-        const fresh = await fetch(request);
-        if (fresh.ok) {
-          const cache = await caches.open(CACHE_NAME);
-          cache.put("./index.html", fresh.clone());
-        }
-        return fresh;
-      } catch {
-        return (await caches.match(request)) || (await caches.match("./index.html")) || Response.error();
-      }
-    })());
-    return;
-  }
+
   event.respondWith((async () => {
-    const cached = await caches.match(request);
-    if (cached) return cached;
     try {
-      const fresh = await fetch(request);
-      if (fresh.ok && ["style", "script", "image", "font"].includes(request.destination)) {
+      // Network-first de verdade: no-store ignora o cache HTTP do
+      // navegador, então JS/CSS/tema/logo/HTML vêm sempre do servidor.
+      const fresh = await fetch(new Request(request, { cache: "no-store" }));
+      if (fresh.ok && fresh.status === 200 && fresh.type === "basic") {
         const cache = await caches.open(CACHE_NAME);
-        cache.put(request, fresh.clone());
+        // Navegação grava sempre em ./index.html (a rota pode variar);
+        // os demais assets gravam na própria URL.
+        await cache.put(isNavigation ? "./index.html" : request, fresh.clone());
       }
       return fresh;
     } catch {
-      return Response.error();
+      // Offline: só aqui o cache entra, como reserva.
+      const cached =
+        (await caches.match(request, { ignoreSearch: true })) ||
+        (isNavigation ? await caches.match("./index.html") : null);
+      return cached || Response.error();
     }
   })());
 });

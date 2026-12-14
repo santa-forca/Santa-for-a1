@@ -4,12 +4,12 @@
   "description": "Nossa terra, nossa força, nosso jogo. Gestão esportiva social paraibana, com suporte a diferentes modalidades.",
   "start_url": "./",
   "display": "standalone",
-  "background_color": "#070809",
-  "theme_color": "#070809",
+  "background_color": "#050505",
+  "theme_color": "#0a2a5e",
   "icons": [
     {
-      "src": "./santa-forca-app-icon.png",
-      "sizes": "512x512",
+      "src": "./santa-forca-simbolo.png",
+      "sizes": "1024x1024",
       "type": "image/png",
       "purpose": "any maskable"
     }

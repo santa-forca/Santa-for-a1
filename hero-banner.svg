@@ -1,1 +1,23 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 520"><defs><linearGradient id="bg" x2="1" y2="1"><stop stop-color="#08090b"/><stop offset=".56" stop-color="#17130d"/><stop offset="1" stop-color="#2b1b0a"/></linearGradient><radialGradient id="glow"><stop stop-color="#d6a63c" stop-opacity=".28"/><stop offset="1" stop-color="#d6a63c" stop-opacity="0"/></radialGradient></defs><rect width="1200" height="520" fill="url(#bg)"/><ellipse cx="930" cy="260" rx="430" ry="330" fill="url(#glow)"/><path d="M0 445Q270 390 510 470" fill="none" stroke="#c99c3d" stroke-opacity=".4" stroke-width="3"/><image href="./santa-forca-dunk-crest.png" x="690" y="-45" width="500" height="610" preserveAspectRatio="xMidYMid meet"/><text x="65" y="110" fill="#e8c66b" font-family="Arial,sans-serif" font-size="21" font-weight="700" letter-spacing="5">PARAÍBA · BASQUETE · IDENTIDADE</text><text x="65" y="245" fill="#fff" font-family="Arial,sans-serif" font-size="76" font-weight="900">SANTA FORÇA</text><text x="68" y="300" fill="#e8c66b" font-family="Arial,sans-serif" font-size="25" font-weight="800" letter-spacing="2">NOSSA TERRA, NOSSA FORÇA,</text><text x="68" y="340" fill="#e8c66b" font-family="Arial,sans-serif" font-size="25" font-weight="800" letter-spacing="2">NOSSO JOGO.</text></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 520" role="img" aria-labelledby="title">
+  <title id="title">Santa Força — Nossa terra, nossa força, nosso jogo</title>
+  <!-- Paleta preto/azul/branco, sem dourado; simbolo novo substitui o crest dourado anterior. -->
+  <defs>
+    <linearGradient id="bg" x2="1" y2="1">
+      <stop stop-color="#050505"/>
+      <stop offset=".56" stop-color="#071a38"/>
+      <stop offset="1" stop-color="#0a2a5e"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop stop-color="#2f7bff" stop-opacity=".28"/>
+      <stop offset="1" stop-color="#2f7bff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1200" height="520" fill="url(#bg)"/>
+  <ellipse cx="930" cy="260" rx="430" ry="330" fill="url(#glow)"/>
+  <path d="M0 445Q270 390 510 470" fill="none" stroke="#5aa2ff" stroke-opacity=".45" stroke-width="3"/>
+  <image href="./santa-forca-simbolo.png" x="690" y="-45" width="500" height="610" preserveAspectRatio="xMidYMid meet"/>
+  <text x="65" y="110" fill="#8fc0ff" font-family="Arial,sans-serif" font-size="21" font-weight="700" letter-spacing="5">PARAÍBA · BASQUETE · IDENTIDADE</text>
+  <text x="65" y="245" fill="#ffffff" font-family="Arial,sans-serif" font-size="76" font-weight="900">SANTA FORÇA</text>
+  <text x="68" y="300" fill="#8fc0ff" font-family="Arial,sans-serif" font-size="25" font-weight="800" letter-spacing="2">NOSSA TERRA, NOSSA FORÇA,</text>
+  <text x="68" y="340" fill="#8fc0ff" font-family="Arial,sans-serif" font-size="25" font-weight="800" letter-spacing="2">NOSSO JOGO.</text>
+</svg>

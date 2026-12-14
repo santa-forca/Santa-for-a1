@@ -1,6 +1,19 @@
-/* Santa Força 2.2.5 — camada de interface e navegação */
+/* Santa Força — camada de interface e navegação (ui-v2)
+ * Responsabilidades deste arquivo:
+ *  - navegação (bottomNav/sideNav, chat, atalhos de configurações);
+ *  - badges de notificação sincronizados com os avisos da nuvem
+ *    (window.SF_CLOUD_NOTICES + evento "sf:notices-updated");
+ *  - resumo do dashboard (próximo treino, atividades recentes, frequência).
+ * Tema: preto/azul/branco. Nenhum diálogo nativo do navegador é usado.
+ */
 (() => {
   'use strict';
+
+  // Evita listeners duplicados se o arquivo for carregado duas vezes
+  // (ex.: cópia inline antiga + este arquivo). Uma versão antiga sem
+  // "version" não bloqueia esta; esta, sim, bloqueia repetições dela mesma.
+  if (window.sfUIv2 && window.sfUIv2.version >= 2) return;
+
   const $ = id => document.getElementById(id);
   const read = (key, fallback) => {
     try {
@@ -8,6 +21,14 @@
       return raw ? JSON.parse(raw) : fallback;
     } catch {
       return fallback;
+    }
+  };
+  const write = (key, value) => {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+      return true;
+    } catch {
+      return false;
     }
   };
   const esc = value =>
@@ -18,21 +39,178 @@
       '"': '&quot;',
       "'": '&#39;'
     }[ch]));
+  const objects = value =>
+    (Array.isArray(value) ? value : []).filter(item => item && typeof item === 'object');
+  const role = () => String(window.SF_AUTH_USER?.role || '').trim().toLowerCase();
+  const isAdmin = () => role() === 'admin';
+  const isAuthenticatedUI = () =>
+    !!window.SF_AUTH_USER || document.body?.classList.contains('app-authenticated');
+
+  /* ------------------------------------------------------------------ */
+  /* Estilos gerados — somente preto/azul/branco                         */
+  /* ------------------------------------------------------------------ */
+  function injectGeneratedStyles() {
+    if ($('sf-ui-v2-generated-style')) return;
+    const style = document.createElement('style');
+    style.id = 'sf-ui-v2-generated-style';
+    style.textContent = [
+      // Badges de notificação: azul com texto branco e borda preta.
+      '#topNotificationCount,#dashboardNotificationCount{background:var(--blue,#2f7bff);color:var(--white,#ffffff);border:1px solid var(--black,#05080d)}',
+      '#topNotificationCount[hidden],#dashboardNotificationCount[hidden]{display:none!important}',
+      // Itens gerados por este arquivo (recentes, frequência, busca, atalhos).
+      '.dashboard-recent-item .recent-item-icon{background:#10233c;color:var(--blue2,#7db4ff)}',
+      '.dashboard-recent-item>i{color:var(--blue,#2f7bff)}',
+      '.personal-attendance-row{background:#0d1219;border-color:#22344a}',
+      '.personal-attendance-row strong{color:var(--blue2,#7db4ff)}',
+      '.personal-attendance-row strong[data-status="absent"]{color:var(--muted,#9fb0c3)}',
+      '.settings-search-wrap>span{color:var(--blue2,#7db4ff)}',
+      '.settings-search-wrap input:focus{border-color:var(--blue,#2f7bff);outline:2px solid rgba(47,123,255,.35);outline-offset:1px}',
+      '.settings-admin-grid button span{color:var(--blue2,#7db4ff)}',
+      '.settings-admin-grid button:hover,.settings-admin-grid button:focus-visible{border-color:var(--blue,#2f7bff);color:var(--white,#ffffff)}',
+      // Item de navegação atual (aria-current sincronizado abaixo).
+      '#bottomNav button[aria-current="page"],#sideNav button[aria-current="page"]{color:var(--blue2,#7db4ff)}'
+    ].join('\n');
+    document.head.append(style);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Avisos (cloud) e badges de notificação                              */
+  /* ------------------------------------------------------------------ */
+  // Fonte oficial: avisos da nuvem. O localStorage só é usado quando a
+  // camada cloud ainda não publicou nada (modo local/demonstração);
+  // um array vindo da nuvem — mesmo vazio — é autoritativo e não deve
+  // ser substituído por avisos locais de outra conta.
+  function getNotices() {
+    if (Array.isArray(window.SF_CLOUD_NOTICES)) return objects(window.SF_CLOUD_NOTICES);
+    return objects(read('sf-notices', []));
+  }
+
+  const noticeKey = notice =>
+    notice.id != null && notice.id !== ''
+      ? 'id:' + notice.id
+      : 't:' + [notice.title || '', notice.publishedAt || notice.date || '',
+          String(notice.body || '').length, String(notice.body || '').slice(0, 80)].join('|');
+
+  // "Lidos" por conta neste aparelho: admin e atleta no mesmo celular
+  // não compartilham o estado de leitura.
+  function seenStorageKey() {
+    const user = window.SF_AUTH_USER || {};
+    return 'sf-notices-seen-v1:' + (user.id || user.email || 'local');
+  }
+  function readSeen() {
+    const stored = read(seenStorageKey(), []);
+    return new Set(Array.isArray(stored) ? stored.filter(k => typeof k === 'string') : []);
+  }
+  function markNoticesSeen(notices = getNotices()) {
+    // União (não substituição): abrir a central durante o carregamento
+    // da nuvem não apaga o que já tinha sido lido.
+    const seen = readSeen();
+    notices.forEach(notice => seen.add(noticeKey(notice)));
+    write(seenStorageKey(), [...seen].slice(-300));
+  }
+
+  const isPageActive = page => !!$('page-' + page)?.classList.contains('active');
+
+  function updateNotificationBadges(notices = getNotices()) {
+    // Novo aviso chegando enquanto a central está aberta já nasce lido.
+    if (isAuthenticatedUI() && isPageActive('notifications')) markNoticesSeen(notices);
+    const seen = readSeen();
+    const unread = notices.filter(notice => !seen.has(noticeKey(notice))).length;
+    const label = unread > 99 ? '99+' : String(unread);
+
+    ['topNotificationCount', 'dashboardNotificationCount'].forEach(id => {
+      const badge = $(id);
+      if (!badge) return;
+      badge.textContent = label;
+      badge.hidden = unread === 0;
+    });
+
+    const suffix = unread ? ` (${unread} ${unread === 1 ? 'aviso não lido' : 'avisos não lidos'})` : '';
+    const top = $('topNotifications');
+    if (top) top.setAttribute('aria-label', 'Abrir notificações' + suffix);
+    document.querySelectorAll('.notification-bell').forEach(bell =>
+      bell.setAttribute('aria-label', 'Ver notificações' + suffix));
+    return unread;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Datas                                                               */
+  /* ------------------------------------------------------------------ */
+  // Data local (não UTC): à noite em UTC-3, toISOString() já virou o dia
+  // seguinte e o treino de hoje sumia do "próximo treinamento".
+  function localToday() {
+    const now = new Date();
+    const pad = n => String(n).padStart(2, '0');
+    return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  }
+  function parseDateOnly(value) {
+    if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+    const date = new Date(value + 'T12:00:00');
+    if (Number.isNaN(date.getTime())) return null;
+    const [y, m, d] = value.split('-').map(Number);
+    // Rejeita datas que "transbordam" (ex.: 2026-02-30 vira 02/03).
+    return date.getFullYear() === y && date.getMonth() === m - 1 && date.getDate() === d
+      ? date
+      : null;
+  }
+  // Chave de ordenação tolerante: ISO e dd/mm/aaaa (avisos locais antigos).
+  function sortKey(value) {
+    const text = String(value || '');
+    const br = text.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+    return br ? `${br[3]}-${br[2]}-${br[1]}` : text;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Dashboard                                                           */
+  /* ------------------------------------------------------------------ */
+  function updateGreeting() {
+    const greeting = $('dashboardGreeting');
+    if (!greeting) return;
+    const user = window.SF_AUTH_USER || {};
+    const profile = read('sf-profile', {}) || {};
+    const name = String(
+      user.displayName || user.fullName || user.nickname ||
+      (user.email ? String(user.email).split('@')[0] : '') ||
+      profile.nickname || profile.fullName || ''
+    ).trim();
+    // Sem nome conhecido, mantém o texto atual em vez de inventar um.
+    if (name) greeting.textContent = 'Olá, ' + name + '!';
+  }
+
+  function syncAdminTools() {
+    const tools = $('sfAdminTools');
+    if (tools) tools.hidden = !isAdmin();
+  }
 
   function renderDashboardV2() {
-    const data = window.SF_APP_DATA || read('santa-forca-demo-v1', { athletes: [], trainings: [], attendance: {} }) || {};
-    const athletes = Array.isArray(data.athletes) ? data.athletes : [];
-    const trainings = Array.isArray(data.trainings) ? data.trainings : [];
-    const attendance = data.attendance && typeof data.attendance === 'object' ? data.attendance : {};
+    // showPage pode ter sido definido depois deste arquivo.
+    wrapShowPage();
+    const notices = getNotices();
+    // Badges primeiro: mesmo que algum bloco do dashboard falhe,
+    // o contador de avisos continua correto.
+    updateNotificationBadges(notices);
+    updateGreeting();
+    syncAdminTools();
+
+    const stored = read('santa-forca-demo-v1', { athletes: [], trainings: [], attendance: {} });
+    const data = (window.SF_APP_DATA && typeof window.SF_APP_DATA === 'object')
+      ? window.SF_APP_DATA
+      : (stored && typeof stored === 'object' ? stored : {});
+    const athletes = objects(data.athletes);
+    const trainings = objects(data.trainings);
+    const attendance = data.attendance && typeof data.attendance === 'object' && !Array.isArray(data.attendance)
+      ? data.attendance
+      : {};
 
     let present = 0;
     let absent = 0;
-    Object.values(attendance).forEach(record =>
-      Object.values(record || {}).forEach(value => {
+    Object.values(attendance).forEach(record => {
+      if (!record || typeof record !== 'object') return;
+      Object.values(record).forEach(value => {
         if (value === 'presente') present++;
         if (value === 'ausente') absent++;
-      })
-    );
+      });
+    });
 
     const participation = $('dashboardParticipation');
     if (participation) {
@@ -41,10 +219,13 @@
         : 'Sem chamadas registradas';
     }
 
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = localToday();
     const upcoming = trainings
-      .filter(t => !t.archivedAt && (!t.date || t.date >= todayStr))
-      .sort((a, b) => (a.date || '9999').localeCompare(b.date || '9999') || (a.time || '').localeCompare(b.time || ''));
+      .filter(t => !t.archivedAt && (!parseDateOnly(t.date) || t.date >= todayStr))
+      .sort((a, b) =>
+        (parseDateOnly(a.date) ? a.date : '9999-12-31')
+          .localeCompare(parseDateOnly(b.date) ? b.date : '9999-12-31') ||
+        String(a.time || '').localeCompare(String(b.time || '')));
 
     const title = $('dashboardNextTitle');
     const meta = $('dashboardNextMeta');
@@ -52,8 +233,9 @@
       if (upcoming.length) {
         const t = upcoming[0];
         title.textContent = t.name || 'Treinamento';
-        const date = t.date
-          ? new Date(t.date + 'T12:00:00').toLocaleDateString('pt-BR', { weekday: 'long', day: '2-digit', month: 'long' })
+        const parsed = parseDateOnly(t.date);
+        const date = parsed
+          ? parsed.toLocaleDateString('pt-BR', { weekday: 'long', day: '2-digit', month: 'long' })
           : 'Data a definir';
         meta.textContent = [date, t.time || 'Horário a definir', t.place || 'Local a definir'].join(' · ');
       } else {
@@ -63,38 +245,38 @@
     }
 
     const recent = [];
-    if (window.SF_AUTH_USER?.role === 'admin') {
+    if (isAdmin()) {
       athletes
         .slice()
-        .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+        .sort((a, b) => sortKey(b.createdAt).localeCompare(sortKey(a.createdAt)))
         .slice(0, 4)
-        .forEach(a => recent.push({ sort: a.createdAt || '', icon: '♟', title: 'Atleta cadastrado', detail: a.name || 'Participante' }));
+        .forEach(a => recent.push({ sort: sortKey(a.createdAt), icon: '♟', title: 'Atleta cadastrado', detail: a.name || 'Participante' }));
     }
 
     trainings
       .slice()
-      .sort((a, b) => String(b.createdAt || b.date || '').localeCompare(String(a.createdAt || a.date || '')))
+      .sort((a, b) => sortKey(b.createdAt || b.date).localeCompare(sortKey(a.createdAt || a.date)))
       .slice(0, 5)
-      .forEach(t =>
+      .forEach(t => {
+        const parsed = parseDateOnly(t.date);
         recent.push({
-          sort: t.createdAt || t.date || '',
+          sort: sortKey(t.createdAt || t.date),
           icon: '🏀',
           title: 'Treinamento programado',
-          detail: (t.name || 'Atividade') + (t.date ? ' · ' + new Date(t.date + 'T12:00:00').toLocaleDateString('pt-BR') : '')
-        })
-      );
+          detail: (t.name || 'Atividade') + (parsed ? ' · ' + parsed.toLocaleDateString('pt-BR') : '')
+        });
+      });
 
     const trainingById = new Map(trainings.map(t => [t.id, t.name || 'Treinamento']));
-    const attendanceRows = Array.isArray(data.attendanceRows) ? data.attendanceRows : [];
-    const orderedAttendance = attendanceRows
+    const orderedAttendance = objects(data.attendanceRows)
       .slice()
-      .sort((a, b) => String(b.marked_at || '').localeCompare(String(a.marked_at || '')));
+      .sort((a, b) => sortKey(b.marked_at).localeCompare(sortKey(a.marked_at)));
 
     orderedAttendance.slice(0, 4).forEach(row => {
-      const own = window.SF_AUTH_USER?.role === 'student';
+      const own = role() === 'student';
       const athlete = athletes.find(a => a.id === row.athlete_id);
       recent.push({
-        sort: row.marked_at || '',
+        sort: sortKey(row.marked_at),
         icon: '✓',
         title: row.status === 'present' ? 'Presença registrada' : 'Ausência registrada',
         detail: (own ? 'Sua participação' : (athlete?.name || 'Atleta')) + ' · ' + (trainingById.get(row.training_id) || 'Treinamento')
@@ -103,12 +285,15 @@
 
     const personalAttendance = $('dashboardPersonalAttendance');
     if (personalAttendance) {
-      if (window.SF_AUTH_USER?.role === 'student') {
+      if (role() === 'student') {
         personalAttendance.innerHTML =
           orderedAttendance
             .slice(0, 5)
             .map(row => {
-              const date = row.marked_at ? new Date(row.marked_at).toLocaleDateString('pt-BR') : 'Data não informada';
+              const marked = row.marked_at ? new Date(row.marked_at) : null;
+              const date = marked && !Number.isNaN(marked.getTime())
+                ? marked.toLocaleDateString('pt-BR')
+                : 'Data não informada';
               const label = row.status === 'present' ? 'Presente' : 'Ausente';
               return `<div class="personal-attendance-row"><span><b>${esc(trainingById.get(row.training_id) || 'Treinamento')}</b><small>${esc(date)}</small></span><strong data-status="${esc(row.status)}">${label}</strong></div>`;
             })
@@ -118,10 +303,9 @@
       }
     }
 
-    const notices = Array.isArray(window.SF_CLOUD_NOTICES) ? window.SF_CLOUD_NOTICES : read('sf-notices', []);
-    (Array.isArray(notices) ? notices : []).slice(0, 3).forEach(n =>
+    notices.slice(0, 3).forEach(n =>
       recent.push({
-        sort: n.publishedAt || n.date || '',
+        sort: sortKey(n.publishedAt || n.date),
         icon: '✦',
         title: 'Comunicado publicado',
         detail: n.title || ''
@@ -132,47 +316,123 @@
 
     const box = $('dashboardRecent');
     if (box) {
-      if (recent.length) {
-        box.innerHTML = recent
-          .slice(0, 4)
-          .map(
-            item =>
-              `<article class="dashboard-recent-item"><span class="recent-item-icon">${item.icon}</span><div><b>${esc(item.title)}</b><small>${esc(item.detail)}</small></div><i>•</i></article>`
-          )
-          .join('');
-      } else {
-        box.innerHTML =
-          '<div class="empty-state">Nenhuma atividade registrada ainda. Cadastre atletas ou agende um treinamento para começar.</div>';
-      }
+      box.innerHTML = recent.length
+        ? recent
+            .slice(0, 4)
+            .map(item =>
+              `<article class="dashboard-recent-item"><span class="recent-item-icon">${esc(item.icon)}</span><div><b>${esc(item.title)}</b><small>${esc(item.detail)}</small></div><i>•</i></article>`)
+            .join('')
+        : '<div class="empty-state">Nenhuma atividade registrada ainda. Cadastre atletas ou agende um treinamento para começar.</div>';
     }
+  }
 
-    const noticeCount = Array.isArray(notices) ? notices.length : 0;
-    ['topNotificationCount', 'dashboardNotificationCount'].forEach(id => {
-      const badge = $(id);
-      if (badge) {
-        badge.textContent = String(noticeCount);
-        badge.hidden = noticeCount === 0;
+  /* ------------------------------------------------------------------ */
+  /* Navegação                                                           */
+  /* ------------------------------------------------------------------ */
+  function syncNavState() {
+    const active = document.querySelector('.page.active');
+    const current = active ? active.id.replace(/^page-/, '') : '';
+    document.querySelectorAll('#bottomNav [data-page], #sideNav [data-page]').forEach(button => {
+      if (button.dataset.page === current) button.setAttribute('aria-current', 'page');
+      else button.removeAttribute('aria-current');
+      if (button.dataset.page === 'chat') {
+        button.setAttribute('aria-expanded', current === 'chat' ? 'true' : 'false');
       }
     });
   }
 
-  document.querySelectorAll('#bottomNav [data-page]').forEach(button =>
-    button.addEventListener('click', () => {
-      const page = button.dataset.page;
-      if (page === 'chat') {
-        const panel = $('chatWindow');
-        if (panel) {
-          panel.hidden = false;
-          panel.setAttribute('aria-hidden', 'false');
-          panel.classList.add('open');
-          panel.classList.remove('minimized');
-        }
+  function handlePageHooks(page) {
+    if (page === 'chat') {
+      const panel = $('chatWindow');
+      if (panel) {
+        panel.hidden = false;
+        panel.setAttribute('aria-hidden', 'false');
+        panel.classList.add('open');
+        panel.classList.remove('minimized');
       }
-      if (page === 'profile') window.sfEnhancements?.loadProfile?.();
-      if (page === 'calendar') window.sfEnhancements?.renderCalendar?.();
-    })
-  );
+    }
+    if (page === 'profile') window.sfEnhancements?.loadProfile?.();
+    if (page === 'calendar') window.sfEnhancements?.renderCalendar?.();
+    if (page === 'games') window.sfEnhancements?.renderGames?.();
+    if (page === 'notices') window.sfEnhancements?.renderNotices?.();
+    if (page === 'notifications') {
+      window.sfEnhancements?.renderNotifications?.();
+      markNoticesSeen();
+      updateNotificationBadges();
+    }
+  }
 
+  function goToPage(page) {
+    if (typeof window.showPage === 'function') {
+      window.showPage(page);
+    } else {
+      // Fallback sem o núcleo do index.html: troca a página manualmente
+      // em vez de deixar o botão morto.
+      document.querySelectorAll('.page').forEach(p =>
+        p.classList.toggle('active', p.id === 'page-' + page));
+      document.querySelectorAll('[data-page]').forEach(b =>
+        b.classList.toggle('active', b.dataset.page === page));
+    }
+    handlePageHooks(page);
+    syncNavState();
+  }
+
+  // Observa navegações feitas por qualquer outro módulo (data-go, etc.)
+  // para manter aria-current e limpar o badge ao abrir a central.
+  function wrapShowPage() {
+    if (typeof window.showPage !== 'function' || window.showPage.__sfUiV2Wrapped) return;
+    const original = window.showPage;
+    const wrapped = function (page) {
+      const result = original.apply(this, arguments);
+      syncNavState();
+      // Só marca como lido se a página realmente abriu (ex.: área
+      // bloqueada para atleta não conta como leitura).
+      if (page === 'notifications' && isAuthenticatedUI() && isPageActive('notifications')) {
+        markNoticesSeen();
+        updateNotificationBadges();
+      }
+      return result;
+    };
+    wrapped.__sfUiV2Wrapped = true;
+    window.showPage = wrapped;
+  }
+
+  // Delegação: funciona também para botões de navegação criados depois.
+  // A troca de página em si é do handler do index.html ([data-page]);
+  // aqui só rodam os hooks da página, sem navegar duas vezes.
+  document.addEventListener('click', event => {
+    const navButton = event.target.closest?.('#bottomNav [data-page], #sideNav [data-page]');
+    if (navButton) {
+      if (typeof window.showPage !== 'function') goToPage(navButton.dataset.page);
+      else handlePageHooks(navButton.dataset.page);
+      // aria-current depois que o handler do index trocar a página ativa.
+      queueMicrotask(syncNavState);
+      return;
+    }
+
+    // Sino do topo/dashboard: o data-go global já navega; este clique
+    // (gesto do usuário) marca os avisos como lidos e zera o badge.
+    const bell = event.target.closest?.('#topNotifications, .notification-bell, [data-go="notifications"]');
+    if (bell) {
+      if (bell.id === 'topNotifications' && !bell.hasAttribute('data-go')) goToPage('notifications');
+      else queueMicrotask(() => { markNoticesSeen(); updateNotificationBadges(); });
+      return;
+    }
+
+    const settingButton = event.target.closest?.('[data-open-setting]');
+    if (settingButton) {
+      const target = $(settingButton.dataset.openSetting);
+      if (target) {
+        if (target.closest('#page-settings') && !isPageActive('settings')) goToPage('settings');
+        if ('open' in target) target.open = true;
+        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }
+  });
+
+  /* ------------------------------------------------------------------ */
+  /* Chat como página                                                    */
+  /* ------------------------------------------------------------------ */
   const chat = $('chatWindow');
   if (chat) {
     const host = $('chatPageHost');
@@ -182,6 +442,9 @@
   const fab = $('chatFab');
   if (fab) fab.hidden = true;
 
+  /* ------------------------------------------------------------------ */
+  /* Configurações: busca + ferramentas do administrador                 */
+  /* ------------------------------------------------------------------ */
   const settings = $('page-settings');
   if (settings) {
     const stack = settings.querySelector('.settings-stack');
@@ -191,12 +454,28 @@
       wrap.innerHTML =
         '<span aria-hidden="true">⌕</span><input id="settingsSearch" type="search" placeholder="Buscar configurações..." aria-label="Buscar configurações">';
       stack.prepend(wrap);
-      $('settingsSearch').addEventListener('input', e => {
+      const searchInput = wrap.querySelector('input');
+      // Seções escondidas pela busca vs. escondidas por papel/permissão:
+      // buscar nunca pode reexibir uma seção que o papel não pode ver
+      // (ex.: gestão administrativa para atleta).
+      const searchHidden = new Set();
+      const searchOpened = new Set();
+      searchInput?.addEventListener('input', e => {
         const q = e.target.value.trim().toLocaleLowerCase('pt-BR');
         stack.querySelectorAll('details.settings-accordion').forEach(section => {
-          const match = section.textContent.toLocaleLowerCase('pt-BR').includes(q);
-          section.hidden = !!q && !match;
-          if (q && match) section.open = true;
+          const baseHidden = section.hidden && !searchHidden.has(section);
+          const match = !q || section.textContent.toLocaleLowerCase('pt-BR').includes(q);
+          section.hidden = baseHidden || !match;
+          if (!baseHidden && !match) searchHidden.add(section);
+          else searchHidden.delete(section);
+          if (q && match && !baseHidden && !section.open) {
+            section.open = true;
+            searchOpened.add(section);
+          }
+          if (!q && searchOpened.has(section)) {
+            section.open = false;
+            searchOpened.delete(section);
+          }
         });
       });
     }
@@ -207,40 +486,59 @@
       details.innerHTML =
         '<summary class="settings-summary">Gestão administrativa</summary><div class="panel"><p class="eyebrow">FERRAMENTAS DO ADMINISTRADOR</p><h3>Gerenciar o projeto</h3><div class="dashboard-shortcut-grid settings-admin-grid"><button type="button" data-go="athletes"><span>♟</span><b>Atletas</b><small>Cadastros e participantes</small></button><button type="button" data-go="trainings"><span>🏀</span><b>Treinamentos</b><small>Agenda e atividades</small></button><button type="button" data-go="attendance"><span>✓</span><b>Frequência</b><small>Lista de presença</small></button><button type="button" data-go="reports"><span>▤</span><b>Relatórios</b><small>Indicadores e exportação</small></button><button type="button" data-go="games"><span>🏆</span><b>Jogos</b><small>Partidas e resultados</small></button><button type="button" data-go="notices"><span>✦</span><b>Comunicados</b><small>Avisos do projeto</small></button></div></div>';
       stack.append(details);
+      // Botões gerados aqui navegam por conta própria (o data-go global
+      // do index também os alcança; a navegação repetida é idempotente).
+      details.querySelectorAll('[data-go]').forEach(button =>
+        button.addEventListener('click', () => goToPage(button.dataset.go)));
     }
   }
+  syncAdminTools();
 
-  $('topNotifications')?.addEventListener('click', () => window.showPage?.('notifications'));
-  document.querySelectorAll('[data-open-setting]').forEach(button =>
-    button.addEventListener('click', () => {
-      const target = $(button.dataset.openSetting);
-      if (target) {
-        target.open = true;
-        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }
-    })
-  );
-
+  /* ------------------------------------------------------------------ */
+  /* Eventos: nuvem, autenticação e outras abas                          */
+  /* ------------------------------------------------------------------ */
   window.addEventListener('sf:data-restored', () => {
     renderDashboardV2();
     window.sfEnhancements?.loadProfile?.();
     window.sfEnhancements?.renderCalendar?.();
   });
+  // Realtime de avisos: sem este listener o badge só mudava quando a
+  // camada cloud chamava sfUIv2.refresh() diretamente.
+  window.addEventListener('sf:notices-updated', renderDashboardV2);
   window.addEventListener('sf:cloud-loaded', renderDashboardV2);
   window.addEventListener('sf:cloud-failed', renderDashboardV2);
   window.addEventListener('sf:signed-out', renderDashboardV2);
-
-  if ($('dashboardGreeting')) {
-    const p = read('sf-profile', {});
-    $('dashboardGreeting').textContent = 'Olá, ' + (p.nickname || p.fullName || 'Gustavo') + '!';
-  }
-  if (window.renderDashboard) {
-    const legacy = window.renderDashboard;
-    window.renderDashboard = function () {
-      legacy();
+  window.addEventListener('sf:authenticated', renderDashboardV2);
+  window.addEventListener('sf:app-auth-ready', renderDashboardV2);
+  window.addEventListener('storage', event => {
+    if (!event.key || event.key === 'sf-notices' ||
+        event.key.startsWith('sf-notices-seen-v1:') || event.key === 'sf-profile') {
       renderDashboardV2();
+    }
+  });
+
+  if (typeof window.renderDashboard === 'function' && !window.renderDashboard.__sfUiV2Wrapped) {
+    const legacy = window.renderDashboard;
+    const wrapped = function () {
+      try {
+        return legacy.apply(this, arguments);
+      } finally {
+        // Mesmo se o dashboard legado falhar, badges/resumo atualizam.
+        renderDashboardV2();
+      }
     };
+    wrapped.__sfUiV2Wrapped = true;
+    window.renderDashboard = wrapped;
   }
-  window.sfUIv2 = { refresh: renderDashboardV2 };
+
+  injectGeneratedStyles();
+  wrapShowPage();
+  window.sfUIv2 = {
+    version: 2,
+    refresh: renderDashboardV2,
+    updateBadges: () => updateNotificationBadges(),
+    markNoticesSeen: () => { markNoticesSeen(); return updateNotificationBadges(); }
+  };
   renderDashboardV2();
+  syncNavState();
 })();

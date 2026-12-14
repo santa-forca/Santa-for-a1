@@ -10,6 +10,26 @@
   const state = () => window.SF_APP_DATA || null;
   const isAdmin = () => window.SF_AUTH_USER?.role === "admin";
   const isStudent = () => window.SF_AUTH_USER?.role === "student";
+  const escHtml = (v) => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  let toastTimer = null;
+  function toast(message) {
+    if (typeof window.toast === "function") { window.toast(message); return; }
+    const el = $("toast");
+    if (!el) { banner(message, "info"); return; }
+    el.textContent = message;
+    el.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove("show"), 3200);
+  }
+  // Confirmação no padrão do app (window.sfConfirm, quando existir) com
+  // fallback para o confirm() nativo. Aceita retorno booleano ou Promise.
+  async function sfConfirm(message) {
+    if (typeof window.sfConfirm === "function") {
+      try { return !!(await window.sfConfirm(message)); }
+      catch (error) { console.warn("Santa Força: sfConfirm falhou, usando confirm nativo", error); }
+    }
+    return window.confirm(message);
+  }
   let busy = false;
   const MODULE_NAMES = ["athletes", "trainings", "attendance", "games", "notices"];
   window.SF_MODULE_STATUS = window.SF_MODULE_STATUS || {};
@@ -37,7 +57,7 @@
     if (st.status === "loading") {
       box.innerHTML = `<div class="sf-module-state">Carregando jogos...</div>`;
     } else if (st.status === "error") {
-      box.innerHTML = `<div class="sf-module-state sf-module-state--error">Erro ao carregar jogos: ${st.error}</div>`;
+      box.innerHTML = `<div class="sf-module-state sf-module-state--error">Erro ao carregar jogos: ${escHtml(st.error)}</div>`;
     }
   }
 
@@ -48,78 +68,186 @@
     if (st.status === "loading") {
       box.innerHTML = `<div class="sf-module-state">Carregando comunicados...</div>`;
     } else if (st.status === "error") {
-      box.innerHTML = `<div class="sf-module-state sf-module-state--error">Erro ao carregar comunicados: ${st.error}</div>`;
+      box.innerHTML = `<div class="sf-module-state sf-module-state--error">Erro ao carregar comunicados: ${escHtml(st.error)}</div>`;
     }
   }
 
   let cloudNotices = [];
   let cloudGames = [];
   let cloudAttendanceRows = [];
-  let noticeUnsubscribe = null;
-  let noticeSubscriptionPromise = null;
-  let noticeSubscriptionGeneration = 0;
 
-  // Mantém os comunicados sincronizados entre aparelhos usando Supabase Realtime.
-  // A tabela notices continua sendo a fonte oficial; localStorage não é usado aqui.
-  async function refreshCloudNotices() {
+  // Realtime genérico (notices/trainings): assina a tabela, coalesce rajadas de
+  // eventos, serializa refreshes e não perde evento que chega durante um
+  // loadCloudState (busy) — agenda nova leitura quando a carga terminar.
+  // stop() invalida a geração, então sair e entrar de novo nunca reaproveita
+  // uma assinatura pendente da sessão anterior.
+  function createRealtime(table, label, refresh) {
+    let unsubscribe = null;
+    let subscribing = null;
+    let generation = 0;
+    let debounce = null;
+    let retry = null;
+    let refreshing = false;
+    let refreshQueued = false;
+    let lastPayload = null;
+
+    async function runRefresh(payload) {
+      if (refreshing) { refreshQueued = true; lastPayload = payload || lastPayload; return; }
+      refreshing = true;
+      try {
+        // Espera a carga completa terminar para não ser sobrescrito por ela.
+        for (let i = 0; busy && i < 100 && window.SF_AUTH_USER && !window.SF_AUTH_USER.demo; i++) {
+          await new Promise(resolve => setTimeout(resolve, 300));
+        }
+        if (!window.SF_AUTH_USER || window.SF_AUTH_USER.demo) return;
+        await refresh(payload);
+      } catch (error) {
+        console.error(`Santa Força: falha ao atualizar ${label} em tempo real`, error);
+        setModuleStatus(table, "error", error?.message || String(error));
+        if (table === "notices") renderNoticesContainerState();
+        banner(failMessage(error, `Não foi possível atualizar ${label} em tempo real.`), "error");
+      } finally {
+        refreshing = false;
+        if (refreshQueued) { refreshQueued = false; const next = lastPayload; lastPayload = null; runRefresh(next); }
+      }
+    }
+
+    function schedule(payload) {
+      lastPayload = payload || lastPayload;
+      clearTimeout(debounce);
+      debounce = setTimeout(() => { const next = lastPayload; lastPayload = null; runRefresh(next); }, 250);
+    }
+
+    async function start() {
+      if (!window.SF_CLOUD_READY || !window.SF_DATA?.subscribe || unsubscribe || subscribing) return;
+      const gen = ++generation;
+      subscribing = window.SF_DATA.subscribe(table, schedule);
+      try {
+        const stop = await subscribing;
+        if (gen !== generation || !window.SF_AUTH_USER) {
+          if (typeof stop === "function") stop();
+        } else {
+          unsubscribe = stop;
+        }
+      } catch (error) {
+        console.error(`Santa Força: não foi possível iniciar o Realtime de ${label}`, error);
+        banner(failMessage(error, `Não foi possível ativar a atualização automática de ${label}. Tentando novamente…`), "error");
+        if (gen === generation) {
+          clearTimeout(retry);
+          retry = setTimeout(() => { if (window.SF_AUTH_USER && window.SF_CLOUD_READY) start(); }, 5000);
+        }
+      } finally {
+        if (gen === generation) subscribing = null;
+      }
+    }
+
+    function stop() {
+      generation += 1;
+      clearTimeout(debounce); clearTimeout(retry);
+      debounce = retry = null;
+      refreshQueued = false; lastPayload = null;
+      const fn = unsubscribe;
+      unsubscribe = null;
+      subscribing = null;
+      if (typeof fn === "function") {
+        try { fn(); } catch (error) { console.warn(`Falha ao encerrar canal de ${label}`, error); }
+      }
+    }
+
+    return { start, stop, refreshNow: (payload) => runRefresh(payload) };
+  }
+
+  function syncEnhancements(appState) {
+    if (window.sfEnhancements?.setCloudData) {
+      window.sfEnhancements.setCloudData({
+        trainings: [...(appState.trainings || []), ...(appState.archivedTrainings || [])],
+        games: cloudGames,
+        // renderNotices/renderNotifications fazem .reverse(): recebem em ordem
+        // cronológica para o aviso mais novo aparecer primeiro.
+        notices: [...cloudNotices].reverse(),
+        notifications: [...cloudNotices].reverse().map(n => ({ title: n.title, body: n.body, date: n.date }))
+      });
+    }
+  }
+
+  function renderSharedViews() {
+    if (typeof window.SF_APP_REFRESH === "function") window.SF_APP_REFRESH();
+    if (window.sfUIv2?.refresh) window.sfUIv2.refresh();
+  }
+
+  // A tabela notices é a fonte oficial; localStorage não é usado aqui.
+  // cloudNotices fica do mais novo para o mais antigo (dashboard usa slice(0,3));
+  // appState.notices fica cronológico (a lista faz reverse ao renderizar).
+  async function refreshCloudNotices(payload = null) {
+    const userId = window.SF_AUTH_USER?.id;
+    const previousIds = new Set(cloudNotices.map(n => n.id));
     const rows = await listRemote("notices", {
       order: { column: "published_at", ascending: false },
       limit: 100
     });
     const appState = state();
-    if (!appState || !window.SF_AUTH_USER || window.SF_AUTH_USER.demo) return;
+    if (!appState || !window.SF_AUTH_USER || window.SF_AUTH_USER.demo || window.SF_AUTH_USER.id !== userId) return;
     cloudNotices = rows.map(mapNotice);
-    appState.notices = cloudNotices;
+    appState.notices = [...cloudNotices].reverse();
     window.SF_CLOUD_NOTICES = cloudNotices;
     setModuleStatus("notices", "ready", null);
-    if (window.sfEnhancements?.setCloudData) {
-      window.sfEnhancements.setCloudData({
-        trainings: [...(appState.trainings || []), ...(appState.archivedTrainings || [])],
-        games: cloudGames,
-        notices: cloudNotices,
-        notifications: cloudNotices.map(n => ({ title: n.title, body: n.body, date: n.date }))
-      });
+    syncEnhancements(appState);
+    if (!window.sfEnhancements?.setCloudData) {
+      window.sfEnhancements?.renderNotices?.();
+      window.sfEnhancements?.renderNotifications?.();
     }
-    if (typeof window.SF_APP_REFRESH === "function") window.SF_APP_REFRESH();
-    if (window.sfUIv2?.refresh) window.sfUIv2.refresh();
+    renderSharedViews();
     renderNoticesContainerState();
     window.dispatchEvent(new CustomEvent("sf:notices-updated", { detail: { count: cloudNotices.length } }));
-  }
-
-  function stopNoticeRealtime() {
-    noticeSubscriptionGeneration += 1;
-    const stop = noticeUnsubscribe;
-    noticeUnsubscribe = null;
-    noticeSubscriptionPromise = null;
-    if (typeof stop === "function") {
-      try { stop(); } catch (error) { console.warn("Falha ao encerrar canal de avisos", error); }
+    // Atleta é avisado na hora; o ADM que publicou já recebe o retorno no form.
+    if (isStudent()) {
+      const inserted = payload?.eventType === "INSERT" && payload.new
+        ? cloudNotices.find(n => n.id === payload.new.id)
+        : (payload ? cloudNotices.find(n => !previousIds.has(n.id)) : null);
+      if (inserted && !window.sfAvisosUI) toast(`Novo comunicado: ${inserted.title}`);
     }
   }
 
-  async function startNoticeRealtime() {
-    if (!window.SF_CLOUD_READY || !window.SF_DATA?.subscribe || noticeUnsubscribe || noticeSubscriptionPromise) return;
-    const generation = ++noticeSubscriptionGeneration;
-    noticeSubscriptionPromise = window.SF_DATA.subscribe("notices", () => {
-      refreshCloudNotices().catch(error => {
-        console.error("Santa Força: falha ao atualizar avisos em tempo real", error);
-        setModuleStatus("notices", "error", error?.message || String(error));
-        renderNoticesContainerState();
-      });
+  function formatTrainingWhen(training) {
+    const date = training.date
+      ? new Date(`${training.date}T12:00:00`).toLocaleDateString("pt-BR", { weekday: "short", day: "2-digit", month: "2-digit" })
+      : "data a definir";
+    return [date, training.time || null, training.place || null].filter(Boolean).join(" · ");
+  }
+
+  // ADM lança/edita/arquiva treino -> atleta recebe na hora: calendário,
+  // lista de treinos e próxima atividade (dashboard) são redesenhados.
+  async function refreshCloudTrainings(payload = null) {
+    const userId = window.SF_AUTH_USER?.id;
+    const previousIds = new Set((state()?.trainings || []).map(t => t.id));
+    const rows = await listRemote("trainings", {
+      order: { column: "training_date", ascending: true }
     });
-    try {
-      const stop = await noticeSubscriptionPromise;
-      if (generation !== noticeSubscriptionGeneration || !window.SF_AUTH_USER) {
-        if (typeof stop === "function") stop();
-      } else {
-        noticeUnsubscribe = stop;
-      }
-    } catch (error) {
-      console.error("Santa Força: não foi possível iniciar o Realtime dos avisos", error);
-      banner(failMessage(error, "Não foi possível ativar a atualização automática dos comunicados."), "error");
-    } finally {
-      if (generation === noticeSubscriptionGeneration) noticeSubscriptionPromise = null;
+    const appState = state();
+    if (!appState || !window.SF_AUTH_USER || window.SF_AUTH_USER.demo || window.SF_AUTH_USER.id !== userId) return;
+    appState.trainings = rows.filter(row => !row.archived_at).map(mapTraining);
+    appState.archivedTrainings = rows.filter(row => !!row.archived_at).map(mapTraining);
+    window.SF_CLOUD_TRAININGS = appState.trainings;
+    setModuleStatus("trainings", "ready", null);
+    syncEnhancements(appState);
+    if (!window.sfEnhancements?.setCloudData) window.sfEnhancements?.renderCalendar?.();
+    renderSharedViews();
+    window.dispatchEvent(new CustomEvent("sf:trainings-updated", { detail: { count: appState.trainings.length } }));
+    if (isStudent()) {
+      const inserted = payload?.eventType === "INSERT" && payload.new
+        ? appState.trainings.find(t => t.id === payload.new.id)
+        : (payload ? appState.trainings.find(t => !previousIds.has(t.id)) : null);
+      if (inserted && !window.sfAvisosUI) toast(`Novo treino no calendário: ${inserted.name} · ${formatTrainingWhen(inserted)}`);
+      else if (payload?.eventType === "UPDATE" && !window.sfAvisosUI) toast("Calendário de treinos atualizado.");
     }
   }
+
+  const noticeRealtime = createRealtime("notices", "comunicados", refreshCloudNotices);
+  const trainingRealtime = createRealtime("trainings", "treinos", refreshCloudTrainings);
+  const startNoticeRealtime = () => noticeRealtime.start();
+  const stopNoticeRealtime = () => noticeRealtime.stop();
+  const startTrainingRealtime = () => trainingRealtime.start();
+  const stopTrainingRealtime = () => trainingRealtime.stop();
 
   function banner(message, kind = "info") {
     const el = $("cloudStateBanner");
@@ -316,7 +444,7 @@
 
       if (noticeRes.status === "fulfilled") {
         cloudNotices = noticeRes.value.map(mapNotice);
-        appState.notices = cloudNotices;
+        appState.notices = [...cloudNotices].reverse(); // cronológico p/ renderNotices (reverse)
         setModuleStatus("notices", "ready", null);
       } else {
         cloudNotices = [];
@@ -326,21 +454,16 @@
 
       window.SF_CLOUD_READY = true;
       window.SF_CLOUD_NOTICES = cloudNotices;
-      if (window.sfEnhancements?.setCloudData) {
-        window.sfEnhancements.setCloudData({
-          trainings: [...appState.trainings, ...appState.archivedTrainings],
-          games: cloudGames,
-          notices: cloudNotices,
-          notifications: cloudNotices.map(n => ({ title: n.title, body: n.body, date: n.date }))
-        });
-      }
+      syncEnhancements(appState);
       if (typeof window.SF_APP_REFRESH === "function") window.SF_APP_REFRESH();
       renderGamesContainerState();
       renderNoticesContainerState();
       if (window.sfUIv2?.refresh) window.sfUIv2.refresh();
       banner(`Dados sincronizados com o Supabase. ${student ? (account.athleteId ? "Você está vendo sua ficha e frequência, além dos conteúdos compartilhados." : "Sua conta está ativa. Agenda, jogos e comunicados compartilhados estão disponíveis; a ficha e a frequência aparecerão quando houver identificação segura do cadastro.") : "Cadastros, agenda e chamadas foram carregados do banco."}`, "success");
       window.dispatchEvent(new CustomEvent("sf:cloud-loaded", { detail: { role: account.role } }));
+      window.SF_CLOUD_TRAININGS = appState.trainings;
       startNoticeRealtime();
+      startTrainingRealtime();
     } catch (error) {
       window.SF_CLOUD_READY = false;
       appState.athletes = [];
@@ -365,8 +488,10 @@
   }
 
   function requireAdmin() {
-    if (!isAdmin()) throw new Error("Esta operação está disponível somente para o administrador.");
-    if (!window.SF_CLOUD_READY) throw new Error("Os dados do Supabase ainda não foram carregados. Tente novamente após a sincronização.");
+    const account = window.SF_AUTH_USER;
+    if (!account || account.demo) throw new Error("Entre com a conta de administrador para publicar. Nenhum dado foi enviado.");
+    if (!isAdmin()) throw new Error(`Somente o administrador pode publicar. Sua conta está como ${account.role === "student" ? "atleta" : (account.role || "sem papel definido")}; nenhum dado foi enviado.`);
+    if (!window.SF_CLOUD_READY) throw new Error("Os dados do Supabase ainda não foram carregados. Aguarde a sincronização e tente novamente; nenhum dado foi enviado.");
   }
 
   async function saveAthlete(form) {
@@ -417,20 +542,28 @@
       focus: $("trainingFocus").value.trim() || null,
       archived_at: null
     };
-    if (id) await window.SF_DATA.update("trainings", id, payload);
-    else await window.SF_DATA.insert("trainings", payload);
+    const saved = id
+      ? await window.SF_DATA.update("trainings", id, payload)
+      : await window.SF_DATA.insert("trainings", payload);
+    if (!saved || (Array.isArray(saved) && !saved.length)) {
+      throw new Error("O Supabase não confirmou a gravação do treinamento (verifique o papel admin e as políticas RLS da tabela trainings).");
+    }
+    // Refresh direcionado: não apaga o estado nem depende de loadCloudState,
+    // que retorna em silêncio se já houver uma carga em andamento (busy).
+    try { await refreshCloudTrainings(); }
+    catch (error) { console.warn("Treino salvo, mas a lista não atualizou", error); }
     $("trainingDialog").close();
     form.reset();
-    await loadCloudState();
     banner("Treinamento publicado no Supabase e disponível na agenda compartilhada.", "success");
+    toast(id ? "Treinamento atualizado no calendário." : "Treinamento publicado no calendário.");
   }
 
   async function archiveTraining(id) {
     requireAdmin();
     const item = state()?.trainings.find(training => training.id === id);
-    if (!item || !window.confirm(`Arquivar “${item.name}”? O histórico de frequência será preservado.`)) return;
+    if (!item || !(await sfConfirm(`Arquivar “${item.name}”? O histórico de frequência será preservado.`))) return;
     await window.SF_DATA.update("trainings", id, { archived_at: new Date().toISOString() });
-    await loadCloudState();
+    try { await refreshCloudTrainings(); } catch (error) { console.warn("Treino arquivado, mas a lista não atualizou", error); }
     banner("Treinamento arquivado. O histórico de chamadas foi preservado.", "success");
   }
 
@@ -456,7 +589,7 @@
     requireAdmin();
     const trainingId = $("attendanceTraining")?.value;
     if (!trainingId) return;
-    if (!window.confirm("Remover todos os registros desta chamada? Esta ação não poderá ser desfeita.")) return;
+    if (!(await sfConfirm("Remover todos os registros desta chamada? Esta ação não poderá ser desfeita."))) return;
     await window.SF_DATA.removeWhere("attendance", { training_id: trainingId });
     await loadCloudState();
   }
@@ -464,29 +597,48 @@
   async function saveNotice(form) {
     requireAdmin();
     const authUserId = window.SF_AUTH_USER?.id;
-    if (!authUserId) {
-      throw new Error("É necessário estar autenticado com um usuário válido para salvar o comunicado.");
+    // published_by é uuid FK para auth.users: sem UUID válido o INSERT é
+    // recusado pelo banco — falhar aqui, com erro visível no formulário.
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(authUserId || "")) {
+      throw new Error("Sua sessão não tem um identificador de usuário válido para assinar o comunicado (published_by). Saia e entre novamente com a conta de administrador.");
     }
+    const title = $("noticeTitle").value.trim();
+    const body = $("noticeBody").value.trim();
+    if (!title || !body) throw new Error("Preencha o título e a mensagem do comunicado.");
     const id = form.dataset.editId;
-    const payload = {
-      title: $("noticeTitle").value.trim(),
-      body: $("noticeBody").value.trim(),
-      published_by: authUserId
-    };
-    if (!payload.title || !payload.body) throw new Error("Preencha o título e a mensagem do comunicado.");
-    if (id) await window.SF_DATA.update("notices", id, payload);
-    else await window.SF_DATA.insert("notices", payload);
+    // Schema public.notices: title, body, published_at (default now()),
+    // published_by. Na edição preserva o autor/data originais.
+    const payload = id ? { title, body } : { title, body, published_by: authUserId };
+    const saved = id
+      ? await window.SF_DATA.update("notices", id, payload)
+      : await window.SF_DATA.insert("notices", payload);
+    if (!saved || (Array.isArray(saved) && !saved.length)) {
+      throw new Error("O Supabase não confirmou a publicação do comunicado (verifique o papel admin e as políticas RLS da tabela notices).");
+    }
+    // Refresh direcionado em vez de loadCloudState: este retorna em silêncio
+    // se já houver carga em andamento (busy), e o aviso sumia da tela mesmo
+    // tendo sido gravado. Falha aqui não desfaz a publicação já confirmada.
+    let refreshed = true;
+    try { await refreshCloudNotices(); }
+    catch (error) { refreshed = false; console.warn("Comunicado publicado, mas a lista não atualizou", error); }
     $("noticeDialog").close();
     form.reset();
     delete form.dataset.editId;
-    await loadCloudState();
+    if (refreshed) {
+      banner(id ? "Comunicado atualizado e visível para os atletas." : "Comunicado publicado e visível para os atletas.", "success");
+      toast(id ? "Comunicado atualizado." : "Comunicado publicado.");
+    } else {
+      banner("Comunicado publicado no Supabase, mas a lista não atualizou neste aparelho. Reabra a tela de comunicados para conferir.", "error");
+      toast("Comunicado publicado; lista não atualizada.");
+    }
   }
 
   async function deleteNotice(id) {
     requireAdmin();
-    if (!window.confirm("Excluir este comunicado publicado?")) return;
+    if (!(await sfConfirm("Excluir este comunicado publicado?"))) return;
     await window.SF_DATA.remove("notices", id);
-    await loadCloudState();
+    try { await refreshCloudNotices(); } catch (error) { console.warn("Comunicado excluído, mas a lista não atualizou", error); }
+    toast("Comunicado excluído.");
   }
 
   async function saveGame(form) {
@@ -515,7 +667,7 @@
 
   async function deleteGame(id) {
     requireAdmin();
-    if (!window.confirm("Excluir este jogo do calendário compartilhado?")) return;
+    if (!(await sfConfirm("Excluir este jogo do calendário compartilhado?"))) return;
     await window.SF_DATA.remove("games", id);
     await loadCloudState();
   }
@@ -570,6 +722,7 @@
       console.error("Santa Força: operação Supabase não concluída", error);
       if (form) showFormError(form, error);
       banner(failMessage(error, "A operação não foi confirmada pelo Supabase."), "error");
+      toast(error?.message || "A operação não foi confirmada pelo Supabase.");
       return false;
     });
   }
@@ -589,7 +742,10 @@
     event.preventDefault();
     event.stopImmediatePropagation();
     if (!window.SF_CLOUD_READY) {
-      banner("A gravação foi bloqueada porque a conexão com o Supabase ainda não está pronta.", "error");
+      const error = new Error("A conexão com o Supabase ainda não está pronta (ou a sincronização falhou). Aguarde o aviso de dados sincronizados e tente novamente; nada foi publicado.");
+      showFormError(form, error);
+      banner(error.message, "error");
+      toast(error.message);
       return;
     }
     const submit = form.querySelector('[type="submit"]');
@@ -627,6 +783,7 @@
       event.preventDefault(); event.stopImmediatePropagation();
       if (!window.SF_CLOUD_READY) {
         banner("A conexão com o Supabase ainda não está pronta. A ação não foi salva localmente.", "error");
+        toast("Supabase ainda não está pronto. Nada foi salvo.");
         return;
       }
       runSafely(action);
@@ -636,6 +793,8 @@
   window.addEventListener("sf:app-auth-ready", loadCloudState);
   window.addEventListener("sf:signed-out", () => {
     stopNoticeRealtime();
+    stopTrainingRealtime();
+    window.SF_CLOUD_TRAININGS = [];
     window.SF_CLOUD_READY = false;
     cloudAttendanceRows = []; cloudGames = []; cloudNotices = [];
     window.SF_CLOUD_NOTICES = [];

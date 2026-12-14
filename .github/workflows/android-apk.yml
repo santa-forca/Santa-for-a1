@@ -1,10 +1,28 @@
 name: Gerar APK Android
 
+# Geração manual: GitHub > Actions > "Gerar APK Android" > Run workflow.
+# Ao terminar, o APK fica em Artifacts, no final da página da execução.
 on:
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# Uma geração por vez por branch: evita duas execuções disputando o cache
+# e o usuário baixar o artefato da execução errada.
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Versões fixadas por major (nunca "latest"): core/cli/android sempre na
+  # mesma linha do Capacitor, assets na linha compatível. Para atualizar,
+  # mude aqui — a chave do cache abaixo inclui o hash deste arquivo, então
+  # o cache antigo é invalidado automaticamente.
+  CAPACITOR_VERSION: "7"
+  CAPACITOR_ASSETS_VERSION: "3"
+  NODE_VERSION: "22"
+  JAVA_VERSION: "21"
 
 jobs:
   build:
@@ -14,28 +32,126 @@ jobs:
       - name: Baixar projeto
         uses: actions/checkout@v4
 
+      # Falha cedo (antes de instalar qualquer coisa) se algum arquivo novo
+      # não estiver no repositório. Sem isto, o APK era gerado "com sucesso"
+      # mas com a versão velha do app dentro.
+      - name: Conferir arquivos novos obrigatórios
+        run: |
+          set -euo pipefail
+          obrigatorios=(
+            index.html
+            manifest.webmanifest
+            sw.js
+            sf-controls.js
+            sf-theme-azul.css
+            sf-avisos-ui.js
+            santa-forca-app-icon.png
+            santa-forca-simbolo.png
+            santa-forca-dunk-crest.png
+            santa-forca-paraiba-crest.png
+            brand.svg
+            hero-banner.svg
+          )
+          faltando=0
+          for arquivo in "${obrigatorios[@]}"; do
+            if [ ! -s "$arquivo" ]; then
+              echo "::error::Arquivo obrigatório ausente ou vazio na raiz do repositório: $arquivo"
+              faltando=1
+            fi
+          done
+          if [ "$faltando" -ne 0 ]; then
+            echo "Envie (commit/push) os arquivos acima para a branch e rode o workflow de novo."
+            exit 1
+          fi
+
+          # Não basta o arquivo existir: ele precisa ser carregado pelo app
+          # (referenciado no index.html ou em outro JS), senão entra no APK
+          # mas nunca é usado.
+          for arquivo in sf-controls.js sf-theme-azul.css sf-avisos-ui.js; do
+            if ! grep -R -q --include='index.html' --include='*.js' \
+                 --exclude="$arquivo" -F "$arquivo" .; then
+              echo "::error::$arquivo existe, mas nenhum index.html/JS o referencia. Inclua o <script>/<link> dele no app antes de gerar o APK."
+              exit 1
+            fi
+          done
+          echo "Todos os arquivos novos estão presentes e referenciados."
+
+      # A versão do app vem do manifest.webmanifest (fonte única, a mesma que
+      # o usuário vê no app). O versionCode do Android cresce a cada execução
+      # (1000 + nº da execução), então o APK novo sempre instala por cima do
+      # antigo, sem precisar desinstalar.
+      - name: Definir versão do APK
+        id: versao
+        run: |
+          set -euo pipefail
+          app_version="$(python3 -c 'import json; print(json.load(open("manifest.webmanifest"))["version"])')"
+          if ! printf '%s' "$app_version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Versão inválida em manifest.webmanifest: '$app_version' (esperado ex.: 2.2.6)"
+            exit 1
+          fi
+          version_code=$((1000 + GITHUB_RUN_NUMBER))
+          version_name="${app_version}-build.${GITHUB_RUN_NUMBER}"
+          {
+            echo "app_version=$app_version"
+            echo "version_code=$version_code"
+            echo "version_name=$version_name"
+            echo "apk_name=Santa-Forca-v${app_version}-build${GITHUB_RUN_NUMBER}.apk"
+          } >> "$GITHUB_OUTPUT"
+          echo "APK: versão $version_name (versionCode $version_code)"
+
       - name: Configurar Node
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: ${{ env.NODE_VERSION }}
 
       - name: Configurar Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 21
+          java-version: ${{ env.JAVA_VERSION }}
+
+      # Cache só de dependências (npm/Gradle), nunca dos arquivos do app:
+      # www/ e android/ são recriados do zero a cada execução, então nenhum
+      # arquivo velho do Santa Força pode vazar para o APK novo.
+      - name: Cache do npm
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-capacitor${{ env.CAPACITOR_VERSION }}-assets${{ env.CAPACITOR_ASSETS_VERSION }}-${{ hashFiles('.github/workflows/android-apk.yml') }}
+          restore-keys: |
+            npm-capacitor${{ env.CAPACITOR_VERSION }}-
+
+      - name: Cache do Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-capacitor${{ env.CAPACITOR_VERSION }}-${{ hashFiles('.github/workflows/android-apk.yml') }}
+          restore-keys: |
+            gradle-capacitor${{ env.CAPACITOR_VERSION }}-
 
       - name: Preparar Capacitor
         run: |
-          cat > package.json <<'EOF_PACKAGE'
+          set -euo pipefail
+          # Limpeza defensiva: nada de build anterior reaproveitado.
+          rm -rf www android assets node_modules package.json package-lock.json capacitor.config.json
+
+          cat > package.json <<EOF_PACKAGE
           {
             "name": "santa-forca-android",
-            "version": "2.2.2",
-            "private": true
+            "version": "${{ steps.versao.outputs.app_version }}",
+            "private": true,
+            "engines": { "node": ">=${{ env.NODE_VERSION }}" }
           }
           EOF_PACKAGE
 
-          npm install --save-exact @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+          npm install --save-exact \
+            "@capacitor/core@${CAPACITOR_VERSION}" \
+            "@capacitor/android@${CAPACITOR_VERSION}"
+          npm install --save-dev --save-exact \
+            "@capacitor/cli@${CAPACITOR_VERSION}" \
+            "@capacitor/assets@${CAPACITOR_ASSETS_VERSION}"
 
           cat > capacitor.config.json <<'EOF_CONFIG'
           {
@@ -45,52 +161,126 @@ jobs:
           }
           EOF_CONFIG
 
-      - name: Preparar arquivos do aplicativo
+          npx cap --version
+
+      # Copia SOMENTE os arquivos web do app (HTML/CSS/JS/imagens/manifest).
+      # Documentos .md, migrações .sql e afins ficam fora do APK: não servem
+      # no celular e só inchavam o arquivo. Qualquer JS/CSS/logo novo na raiz
+      # (ex.: sf-controls.js, sf-theme-azul.css, sf-avisos-ui.js e as logos
+      # santa-forca-*.png) entra automaticamente por esta lista de extensões.
+      - name: Preparar arquivos do aplicativo (www)
         run: |
+          set -euo pipefail
           mkdir -p www
-          find . -maxdepth 1 -mindepth 1 \
-            ! -name ".git" \
-            ! -name ".github" \
-            ! -name "node_modules" \
-            ! -name "www" \
-            ! -name "android" \
-            ! -name "package.json" \
-            ! -name "package-lock.json" \
-            ! -name "capacitor.config.json" \
-            -exec cp -R {} www/ \;
+          find . -maxdepth 1 -type f \( \
+              -iname '*.html' -o -iname '*.css' -o -iname '*.js' \
+              -o -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' \
+              -o -iname '*.webp' -o -iname '*.svg' -o -iname '*.ico' \
+              -o -iname '*.webmanifest' -o -iname '*.json' \
+            \) \
+            ! -name 'package.json' \
+            ! -name 'package-lock.json' \
+            ! -name 'capacitor.config.json' \
+            -exec cp -v {} www/ \;
+
+          # Confirma que os arquivos novos realmente entraram no www.
+          for arquivo in sf-controls.js sf-theme-azul.css sf-avisos-ui.js \
+                         santa-forca-app-icon.png santa-forca-simbolo.png \
+                         santa-forca-dunk-crest.png santa-forca-paraiba-crest.png \
+                         brand.svg hero-banner.svg index.html; do
+            test -s "www/$arquivo" || {
+              echo "::error::$arquivo não entrou em www/ — o APK sairia sem ele."
+              exit 1
+            }
+          done
+          echo "Arquivos que vão dentro do APK:"
+          ls -1 www
 
       - name: Preparar logo oficial para o Android
         run: |
-          test -f santa-forca-app-icon.png || {
-            echo "ERRO: santa-forca-app-icon.png não foi encontrado na raiz do repositório."
-            exit 1
-          }
+          set -euo pipefail
           mkdir -p assets
           cp santa-forca-app-icon.png assets/logo.png
 
       - name: Criar projeto Android
         run: |
+          set -euo pipefail
           npx cap add android
           npx cap sync android
 
+      # Ícone/splash gerados da logo oficial, com o fundo azul do tema novo
+      # (mesma cor do theme_color do manifest), não mais o preto antigo.
       - name: Gerar ícones Android do Santa Força
         run: |
-          npm install --save-dev @capacitor/assets
+          set -euo pipefail
           npx capacitor-assets generate --android \
-            --iconBackgroundColor '#080808' \
-            --iconBackgroundColorDark '#080808' \
-            --splashBackgroundColor '#080808' \
-            --splashBackgroundColorDark '#080808'
+            --iconBackgroundColor '#0a2a5e' \
+            --iconBackgroundColorDark '#0a2a5e' \
+            --splashBackgroundColor '#0a2a5e' \
+            --splashBackgroundColorDark '#0a2a5e'
+
+      # Sem isto o Android ficava sempre em versionCode 1 / versionName 1.0
+      # e o celular recusava instalar o APK novo por cima do antigo.
+      - name: Aplicar versão no projeto Android
+        run: |
+          set -euo pipefail
+          gradle_file="android/app/build.gradle"
+          sed -i -E "s/versionCode [0-9]+/versionCode ${{ steps.versao.outputs.version_code }}/" "$gradle_file"
+          sed -i -E "s/versionName \"[^\"]*\"/versionName \"${{ steps.versao.outputs.version_name }}\"/" "$gradle_file"
+          grep -E 'versionCode|versionName' "$gradle_file"
+          grep -q "versionCode ${{ steps.versao.outputs.version_code }}" "$gradle_file"
+          grep -q "versionName \"${{ steps.versao.outputs.version_name }}\"" "$gradle_file"
 
       - name: Compilar APK
         run: |
+          set -euo pipefail
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug --no-daemon
+
+      # Prova final: abre o APK gerado e confere, um a um, que os arquivos
+      # novos estão dentro dele (assets/public/...). Se faltar algum, a
+      # execução falha em vez de entregar um APK velho disfarçado de novo.
+      - name: Conferir conteúdo do APK e preparar artefato
+        run: |
+          set -euo pipefail
+          apk_origem="android/app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$apk_origem"
+
+          conteudo="$(unzip -Z1 "$apk_origem")"
+          for arquivo in sf-controls.js sf-theme-azul.css sf-avisos-ui.js \
+                         santa-forca-app-icon.png santa-forca-simbolo.png \
+                         santa-forca-dunk-crest.png santa-forca-paraiba-crest.png \
+                         brand.svg hero-banner.svg index.html; do
+            if ! printf '%s\n' "$conteudo" | grep -qx "assets/public/$arquivo"; then
+              echo "::error::assets/public/$arquivo NÃO está dentro do APK gerado."
+              exit 1
+            fi
+            echo "OK dentro do APK: assets/public/$arquivo"
+          done
+
+          mkdir -p artefato
+          cp "$apk_origem" "artefato/${{ steps.versao.outputs.apk_name }}"
+          (cd artefato && sha256sum "${{ steps.versao.outputs.apk_name }}" > "${{ steps.versao.outputs.apk_name }}.sha256")
+          ls -lh artefato
+
+          {
+            echo "## APK Santa Força gerado ✅"
+            echo ""
+            echo "- **Arquivo:** \`${{ steps.versao.outputs.apk_name }}\`"
+            echo "- **Versão:** ${{ steps.versao.outputs.version_name }} (versionCode ${{ steps.versao.outputs.version_code }})"
+            echo "- **Como baixar:** role até **Artifacts** no final desta página e toque em **Santa-Forca-APK-v${{ steps.versao.outputs.app_version }}-build${{ github.run_number }}** para baixar o ZIP; dentro dele está o \`.apk\` para instalar no celular."
+            echo "- O artefato fica disponível por 30 dias."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Disponibilizar APK
         uses: actions/upload-artifact@v4
         with:
-          name: Santa-Forca-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
-          
+          name: Santa-Forca-APK-v${{ steps.versao.outputs.app_version }}-build${{ github.run_number }}
+          path: |
+            artefato/${{ steps.versao.outputs.apk_name }}
+            artefato/${{ steps.versao.outputs.apk_name }}.sha256
+          if-no-files-found: error
+          retention-days: 30
+          # APK já é um ZIP: comprimir de novo só gasta tempo.
+          compression-level: 0

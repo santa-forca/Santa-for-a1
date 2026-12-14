@@ -2,19 +2,21 @@
   "use strict";
 
   const STORAGE_KEY = "sf-ui-preferences-v3";
+  const PREFS_VERSION = 4;
 
+  // Identidade atual: preto, azul e branco. Nenhum preset usa dourado.
   const THEMES = {
-    "obsidian-gold": {
-      label: "Obsidian Gold",
-      bg: "#0b0c0e",
-      surface: "#14161a",
-      border: "rgba(212, 168, 67, 0.24)",
-      text: "#f5f6f8",
-      textMuted: "#a3aab8",
-      defaultAccent: "#e5b84b"
+    "preto-azul": {
+      label: "Preto e Azul",
+      bg: "#05070a",
+      surface: "#0b1220",
+      border: "rgba(59, 130, 246, 0.28)",
+      text: "#ffffff",
+      textMuted: "#a8b6cc",
+      defaultAccent: "#2f7bff"
     },
     "court-slate": {
-      label: "Court Slate",
+      label: "Azul Profundo",
       bg: "#0d1522",
       surface: "#152236",
       border: "rgba(125, 178, 255, 0.24)",
@@ -23,15 +25,20 @@
       defaultAccent: "#4ea1ff"
     },
     "arena-light": {
-      label: "Arena Light",
-      bg: "#f5f6f8",
+      label: "Branco e Azul",
+      bg: "#f7f9fc",
       surface: "#ffffff",
-      border: "rgba(20, 24, 31, 0.14)",
-      text: "#12151c",
-      textMuted: "#555e6e",
-      defaultAccent: "#b88214"
+      border: "rgba(15, 42, 80, 0.14)",
+      text: "#0a1220",
+      textMuted: "#4d5d73",
+      defaultAccent: "#1663d9"
     }
   };
+
+  // Presets antigos removidos: preferências salvas antes da v4 que apontem
+  // para o tema/accent dourados são migradas e nunca reaplicadas como padrão.
+  const LEGACY_THEME_MAP = { "obsidian-gold": "preto-azul" };
+  const LEGACY_GOLD_ACCENTS = new Set(["#e5b84b", "#b88214"]);
 
   const FONTS = {
     system: "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
@@ -53,8 +60,8 @@
   };
 
   const DEFAULT_PREFS = {
-    theme: "obsidian-gold",
-    accent: "#e5b84b",
+    theme: "preto-azul",
+    accent: "#2f7bff",
     font: "system",
     shape: "rounded",
     iconStyle: "outline",
@@ -64,7 +71,7 @@
   function hexToRgba(hex, alpha) {
     const clean = (hex || "").replace("#", "").trim();
     if (!/^[0-9a-fA-F]{6}$/.test(clean)) {
-      return `rgba(229, 184, 75, ${alpha})`;
+      return `rgba(47, 123, 255, ${alpha})`;
     }
     const r = parseInt(clean.slice(0, 2), 16);
     const g = parseInt(clean.slice(2, 4), 16);
@@ -72,14 +79,22 @@
     return `rgba(${r}, ${g}, ${b}, ${alpha})`;
   }
 
-  function sanitizePrefs(raw) {
-    if (!raw || typeof raw !== "object") return { ...DEFAULT_PREFS };
-    const theme = Object.prototype.hasOwnProperty.call(THEMES, raw.theme)
-      ? raw.theme
+  function sanitizePrefs(raw, migrateLegacyGold) {
+    if (!raw || typeof raw !== "object") {
+      return { ...DEFAULT_PREFS, version: PREFS_VERSION };
+    }
+    const mappedTheme = migrateLegacyGold ? LEGACY_THEME_MAP[raw.theme] : undefined;
+    const theme = Object.prototype.hasOwnProperty.call(THEMES, mappedTheme || raw.theme)
+      ? mappedTheme || raw.theme
       : DEFAULT_PREFS.theme;
-    const accent = /^#[0-9a-fA-F]{6}$/.test(String(raw.accent || ""))
-      ? String(raw.accent)
+    let accent = /^#[0-9a-fA-F]{6}$/.test(String(raw.accent || ""))
+      ? String(raw.accent).toLowerCase()
       : THEMES[theme].defaultAccent;
+    // Só a migração de preferências antigas descarta o dourado; uma cor
+    // escolhida explicitamente pelo usuário na v4 é respeitada.
+    if (migrateLegacyGold && LEGACY_GOLD_ACCENTS.has(accent)) {
+      accent = THEMES[theme].defaultAccent;
+    }
     const font = Object.prototype.hasOwnProperty.call(FONTS, raw.font)
       ? raw.font
       : DEFAULT_PREFS.font;
@@ -93,22 +108,29 @@
       ? raw.density
       : DEFAULT_PREFS.density;
 
-    return { theme, accent, font, shape, iconStyle, density };
+    return { theme, accent, font, shape, iconStyle, density, version: PREFS_VERSION };
   }
 
   function loadPrefs() {
     try {
       const rawStr = window.localStorage.getItem(STORAGE_KEY);
-      if (!rawStr) return { ...DEFAULT_PREFS };
-      return sanitizePrefs(JSON.parse(rawStr));
+      if (!rawStr) return { ...DEFAULT_PREFS, version: PREFS_VERSION };
+      const raw = JSON.parse(rawStr);
+      const isLegacy = !raw || typeof raw !== "object" || raw.version !== PREFS_VERSION;
+      return sanitizePrefs(raw, isLegacy);
     } catch (_err) {
-      return { ...DEFAULT_PREFS };
+      return { ...DEFAULT_PREFS, version: PREFS_VERSION };
     }
   }
 
   function savePrefsToStorage(prefs) {
     const clean = sanitizePrefs(prefs);
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(clean));
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(clean));
+    } catch (_err) {
+      // Armazenamento indisponível (modo privado/cota): mantém a prévia
+      // aplicada na sessão em vez de quebrar o clique em Salvar/Restaurar.
+    }
     return clean;
   }
 
@@ -118,6 +140,7 @@
     const shapeCfg = SHAPES[clean.shape];
     const densityCfg = DENSITIES[clean.density];
     const root = document.documentElement;
+    if (!root) return;
 
     root.style.setProperty("--sf-bg", themeCfg.bg);
     root.style.setProperty("--sf-surface", themeCfg.surface);
@@ -170,10 +193,10 @@
 
   function mountCustomizer() {
     const settingsPage = document.getElementById("page-settings");
-    if (!settingsPage) return;
+    if (!settingsPage) return false;
 
     const host = settingsPage.querySelector(".settings-stack") || settingsPage;
-    if (host.querySelector("#sfThemeCustomizerCard")) return;
+    if (host.querySelector("#sfThemeCustomizerCard")) return true;
 
     const currentPrefs = loadPrefs();
     applyPrefsToDOM(currentPrefs);
@@ -190,9 +213,9 @@
         <label class="sf-field">
           <span>Tema</span>
           <select data-sf-pref="theme">
-            <option value="obsidian-gold">Obsidian Gold</option>
-            <option value="court-slate">Court Slate</option>
-            <option value="arena-light">Arena Light</option>
+            <option value="preto-azul">Preto e Azul</option>
+            <option value="court-slate">Azul Profundo</option>
+            <option value="arena-light">Branco e Azul</option>
           </select>
         </label>
         <label class="sf-field">
@@ -265,6 +288,7 @@
       if (!target || !target.matches("[data-sf-pref]")) return;
       const preview = readControls(card);
       applyPrefsToDOM(preview);
+      if (statusEl) statusEl.textContent = "Pré-visualizando (não salvo)";
     });
 
     const saveBtn = card.querySelector(".sf-save-prefs");
@@ -285,13 +309,25 @@
         if (statusEl) statusEl.textContent = "Padrão restaurado.";
       });
     }
+    return true;
   }
 
   applyPrefsToDOM(loadPrefs());
 
+  function mountWhenReady() {
+    if (mountCustomizer()) return;
+    // A página de ajustes pode ser montada depois (SPA): observa até ela
+    // existir em vez de desistir na primeira tentativa.
+    if (!document.body || typeof MutationObserver !== "function") return;
+    const observer = new MutationObserver(() => {
+      if (mountCustomizer()) observer.disconnect();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  }
+
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", mountCustomizer, { once: true });
+    document.addEventListener("DOMContentLoaded", mountWhenReady, { once: true });
   } else {
-    mountCustomizer();
+    mountWhenReady();
   }
 })();
