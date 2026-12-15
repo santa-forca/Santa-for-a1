@@ -11,7 +11,7 @@
 // 3) Supabase/Realtime NUNCA passa pelo cache: qualquer chamada cross-origin,
 //    qualquer método != GET e qualquer rota da API do Supabase vai direto
 //    para a rede, sem respondWith e sem gravar nada.
-const CACHE_NAME = "santa-forca-shell-v323";
+const CACHE_NAME = "santa-forca-shell-v324";
 
 // Somente o shell realmente usado pelo site: index/demo (demonstração é só
 // do site; no app nativo o register-sw.js nem registra este SW), manifest,

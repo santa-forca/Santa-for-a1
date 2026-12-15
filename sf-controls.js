@@ -327,6 +327,26 @@
     if (openState.panel.contains(e.target) || openState.button.contains(e.target)) return;
     closePanel(false);
   }, true);
+  /* Toque longo na interface não pode selecionar texto nem abrir o menu
+     nativo do Android (Copiar/Compartilhar/Traduzir): app de verdade não
+     faz isso. Só preventDefault — cliques, botões, arrastar/zoom da foto,
+     placar e controles customizados seguem intactos. Liberado onde copiar
+     faz sentido: campo editável (colar/editar) e texto da mensagem do chat. */
+  function sfTextoCopiavel(alvo) {
+    if (!alvo || typeof alvo.closest !== 'function') return false;
+    if (alvo.isContentEditable) return true;
+    if (alvo.closest('.chat-message p')) return true;
+    var campo = alvo.closest('input, textarea');
+    if (!campo) return false;
+    if (campo.tagName === 'TEXTAREA') return true;
+    return ['', 'text', 'search', 'url', 'tel', 'email', 'password', 'number']
+      .indexOf((campo.type || '').toLowerCase()) !== -1;
+  }
+  ['contextmenu', 'selectstart'].forEach(function (tipo) {
+    document.addEventListener(tipo, function (e) {
+      if (!sfTextoCopiavel(e.target)) e.preventDefault();
+    }, true);
+  });
   document.addEventListener('keydown', function (e) {
     if (openState && e.key === 'Escape') { e.preventDefault(); closePanel(true); }
   }, true);

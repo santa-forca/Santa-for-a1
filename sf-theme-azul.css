@@ -616,3 +616,43 @@ th, td { font-size: calc(13px * var(--user-font-scale, 1)) !important; }
   letter-spacing: -0.2px; white-space: nowrap;
   max-width: 100%; overflow: hidden; text-overflow: ellipsis;
 }
+
+/* --------------------------------------------------------------------------
+   13. Seleção de texto (exceção ao escopo de cor, a pedido): aplicativo
+   de verdade não seleciona a interface. Segurar o dedo na tela inicial
+   selecionava títulos/rótulos e abria lupa + menu nativo do Android
+   (Copiar / Selecionar tudo / Compartilhar / Traduzir). Aqui a interface
+   inteira fica não selecionável e sem callout de toque longo; seleção
+   normal só onde faz sentido copiar/editar:
+   - campos: input, textarea, select e [contenteditable] (não "false");
+   - corpo da mensagem do chat: .chat-bubble > p (sf-chat.js monta
+     article.chat-message > .chat-bubble > b + p; só o p é o texto da
+     mensagem — nome/hora, anexo e botões Editar/Excluir ficam fora);
+   - qualquer texto marcado com a classe utilitária .sf-texto-copiavel.
+   !important pelo mesmo motivo do restante do arquivo: <style> inline
+   depois do <link> no index.html e estilos injetados por JS em tempo
+   de execução não podem reabrir a seleção da interface. As exceções
+   também levam !important e vencem pela especificidade maior.
+   -------------------------------------------------------------------------- */
+*, *::before, *::after {
+  -webkit-user-select: none !important;
+  user-select: none !important;
+  -webkit-touch-callout: none !important;
+}
+input, textarea, select,
+[contenteditable]:not([contenteditable="false"]),
+[contenteditable]:not([contenteditable="false"]) *,
+.sf-texto-copiavel, .sf-texto-copiavel *,
+.chat-bubble > p {
+  -webkit-user-select: text !important;
+  user-select: text !important;
+  -webkit-touch-callout: default !important;
+}
+/* Seleção onde ela é permitida, na paleta preto/laranja/creme
+   (mesma cor do ::selection global da seção 2, aqui explícita). */
+input::selection, textarea::selection,
+[contenteditable]:not([contenteditable="false"])::selection,
+.sf-texto-copiavel::selection, .chat-bubble > p::selection {
+  background: #e05314 !important;
+  color: #090806 !important;
+}

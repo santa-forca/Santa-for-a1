@@ -594,7 +594,7 @@
  }finally{btn.disabled=false}
 };
  // Chat real (grupo + individual atleta/ADM): sf-chat.js.
- document.querySelectorAll('.brand-mark').forEach(el=>{el.innerHTML='<img src="./santa-forca-simbolo.png" alt="Santa Força" style="width:100%;height:100%;object-fit:contain;padding:3px">'});const loginMark=document.querySelector('.login-emblem');if(loginMark)loginMark.innerHTML='<img src="./santa-forca-simbolo.png" alt="Santa Força" style="width:100%;height:100%;object-fit:contain">';
+ document.querySelectorAll('.brand-mark').forEach(el=>{el.innerHTML='<img src="./santa-forca-simbolo.png" alt="Santa Força" style="width:100%;height:100%;object-fit:contain">'});const loginMark=document.querySelector('.login-emblem');if(loginMark)loginMark.innerHTML='<img src="./santa-forca-simbolo.png" alt="Santa Força" style="width:100%;height:100%;object-fit:contain">';
 
 
  // Ajustes 1.5: navegação autenticada, chat restrito à área logada e atalhos mobile.
