@@ -14,9 +14,11 @@ As migrações antigas já foram aplicadas no Supabase do projeto; esta lista é
 10. `MIGRACAO-CORRECOES-BASE.sql`
 11. `MIGRACAO-CHECKUP-COMPLETO.sql`
 12. `MIGRACAO-APAGAR-ATLETA-ARQUIVADO.sql`
+13. `MIGRACAO-NOVIDADES.sql` (carteirinha/QR, aniversariantes, patrocinadores, desafios)
 
 Outros SQL no repositório são incrementais/históricos de correções pontuais já absorvidas pelas migrações acima; conferir o cabeçalho de cada um antes de qualquer uso.
 
 **Pendentes de aplicação (check-up de 15/12/2026), nesta ordem:**
 1. `MIGRACAO-CHECKUP-COMPLETO.sql`
 2. `MIGRACAO-APAGAR-ATLETA-ARQUIVADO.sql` (depois do check-up, porque ele canonicaliza as policies de `athletes`)
+3. `MIGRACAO-NOVIDADES.sql` (depois das duas acima; exige `is_sf_admin()`/`sf_owns_athlete()`/`sf_can_read_club()` do check-up)

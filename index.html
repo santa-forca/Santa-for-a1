@@ -802,6 +802,7 @@ dialog form{min-width:0}
       <button type="button" data-sf-page="lineup"><span>♟</span><b>Escalações</b><small>Ver equipes por evento</small></button>
       <button type="button" data-go="games"><span aria-hidden="true">★</span><b>Jogos</b><small>Partidas e resultados</small></button>
       <button type="button" data-go="notices"><span aria-hidden="true">▤</span><b>Comunicados</b><small>Avisos do projeto</small></button>
+      <button type="button" data-sf-novidades><span aria-hidden="true">✦</span><b>Novidades</b><small>Carteirinha, desafios e mais</small></button>
     </div>
   </section>
   <section class="dashboard-admin-links">
@@ -814,6 +815,7 @@ dialog form{min-width:0}
       <button type="button" data-go="reports"><span>▤</span><b>Relatórios</b><small>Ver participação</small></button>
       <button type="button" data-go="games"><span aria-hidden="true">★</span><b>Jogos</b><small>Partidas e resultados</small></button>
       <button type="button" data-go="notices"><span aria-hidden="true">▤</span><b>Comunicados</b><small>Avisos do projeto</small></button>
+      <button type="button" data-sf-novidades><span aria-hidden="true">✦</span><b>Novidades</b><small>Presença QR, patrocinadores e mais</small></button>
     </div>
   </section>
 </section>
@@ -861,6 +863,7 @@ dialog form{min-width:0}
   <p class="profile-role-description" id="profileRoleDescription">Conta conectada</p>
   <p class="profile-bio-summary" id="profileBioSummary" hidden></p>
   <div class="profile-player-facts"><div><small>Camisa</small><strong id="profileJersey">—</strong></div><div><small>Posição</small><strong id="profilePositionSummary">Não informada</strong></div></div>
+  <div class="sf-desafios-selos" id="sfDesafiosSelos" hidden></div>
   <div class="profile-stat-grid"><div><small>Vitórias do time</small><strong id="profileWins">0</strong></div><div><small>Pontos do time</small><strong id="profilePoints">0</strong></div><div><small>Partidas do time</small><strong id="profileMatches">0</strong></div></div>
   <button type="button" id="editProfileButton" class="primary-btn profile-edit-main">Editar Perfil</button>
  </section>
@@ -1652,6 +1655,12 @@ renderAll();
 </style>
 <script src="./sf-controls.js" defer></script>
 <script src="./sf-avisos-ui.js" defer></script>
+<script src="./sf-novidades.js" defer></script>
+<script src="./sf-carteirinha.js" defer></script>
+<script src="./sf-presenca-qr.js" defer></script>
+<script src="./sf-aniversariantes.js" defer></script>
+<script src="./sf-patrocinadores.js" defer></script>
+<script src="./sf-desafios.js" defer></script>
 <script src="./sf-demo.js" defer></script>
 </body>
 </html>
