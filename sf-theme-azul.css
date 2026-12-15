@@ -1,12 +1,14 @@
 /* ==========================================================================
    Santa Força — sf-theme-azul.css
-   Camada de tema PRETO / LARANJA / CREME (somente cores, sem layout).
-   Nova identidade da logo: fundo #090806, laranja #e05314, creme #ebd7c2
-   (laranja claro #ff8a4c p/ texto sobre preto; laranja escuro #a83a10 e
-   #7a2808 p/ fundo com texto creme). O nome do arquivo e os nomes
-   legados de variaveis/seletores (--sf-azul, --blue, --white, .blue-swatch)
-   sao mantidos de proposito p/ nao quebrar allowlist/workflow/sw nem
-   quem consome as variaveis — so os VALORES mudaram p/ a nova paleta.
+   Camada de tema PRETO / VERMELHO / BRANCO (somente cores, sem layout).
+   Nova identidade da logo do dono (escudo branco sobre preto, bola
+   vermelha) e cores da Paraíba: fundo #050505, vermelho amostrado
+   #dc0213, branco #ffffff (vermelho claro #ff4757 p/ texto sobre preto;
+   vermelho escuro #a8000e e #7d000a p/ fundo com texto branco).
+   O nome do arquivo e os nomes
+   legados de variáveis/seletores (--sf-azul, --blue, --white, .blue-swatch)
+   são mantidos de proposito p/ não quebrar allowlist/workflow/sw nem
+   quem consome as variáveis — só os VALORES mudaram p/ a nova paleta.
 
    COMO USAR: carregar POR ÚLTIMO, depois de todos os <style> do index.html:
        <link rel="stylesheet" href="./sf-theme-azul.css">
@@ -42,105 +44,123 @@
    (index.html :root, variáveis --sf-* e nomes legados, applyTheme)
    -------------------------------------------------------------------------- */
 :root {
-  /* paleta base (nova logo) */
-  --sf-laranja: #e05314 !important;
-  --sf-laranja-claro: #ff8a4c !important;
-  --sf-laranja-escuro: #a83a10 !important;
-  --sf-preto: #090806 !important;
-  --sf-creme: #ebd7c2 !important;
+  /* paleta base (nova logo do dono: escudo branco/preto, bola vermelha;
+     cores da logo e da Paraíba: preto, vermelho e branco).
+     Vermelho amostrado do JPG: mediana dos pixels vermelhos fortes
+     #dc0213 (moda exata #e10012). Variações derivadas dele:
+     claro #ff4757 p/ texto pequeno sobre preto (6.11:1 sobre #050505,
+     5.52:1 sobre #141414); escuro #a8000e e profundo #7d000a p/ fundo
+     de botão com texto branco (7.86:1 e 11.19:1); hover #ff2a3c
+     (branco 3.72:1 não serve p/ texto; preto sobre ele 5.48:1). */
+  --sf-vermelho: #dc0213 !important;
+  --sf-vermelho-claro: #ff4757 !important;
+  --sf-vermelho-escuro: #a8000e !important;
+  --sf-vermelho-profundo: #7d000a !important;
+  --sf-vermelho-hover: #ff2a3c !important;
+  --sf-preto: #050505 !important;
   /* aliases legados (nomes antigos, valores da nova paleta) */
-  --sf-azul: #e05314 !important;
-  --sf-azul-claro: #ff8a4c !important;
-  --sf-azul-profundo: #a83a10 !important;
-  --sf-branco: #ebd7c2 !important;
+  --sf-orange: #dc0213 !important;
+  --sf-orange-light: #ff4757 !important;
+  --sf-orange-bright: #ff4757 !important;
+  --sf-orange-dark: #a8000e !important;
+  --sf-cream: #ffffff !important;
+  --sf-white: #ffffff !important;
+  --orange: #dc0213 !important;
+  --orange2: #ff4757 !important;
+  --cream: #ffffff !important;
+  --sf-azul: #dc0213 !important;
+  --sf-azul-claro: #ff4757 !important;
+  --sf-azul-profundo: #a8000e !important;
+  --sf-branco: #ffffff !important;
 
   /* index.html / styles.css */
-  --bg: #090806 !important;
-  --surface: #14100c !important;
-  --surface2: #1d1712 !important;
-  --line: rgba(240, 122, 58, 0.28) !important;
-  --gold: #e05314 !important;          /* legado: "gold" vira laranja */
-  --gold2: #ff8a4c !important;         /* legado: "gold2" vira laranja claro */
-  --text: #f7ead9 !important;
-  --muted: #c4ad93 !important;
-  --blue: #e05314 !important;
-  --blue2: #ff8a4c !important;
-  --white: #ebd7c2 !important;
-  --black: #090806 !important;
-  --theme-login-glow: #472008 !important;
-  --theme-login-card: #1a120c !important;
-  /* --green / --red: mantidos (semântica de presença/erro) */
+  --bg: #050505 !important;
+  --surface: #141414 !important;
+  --surface2: #1c1c1c !important;
+  --line: rgba(255, 71, 87, 0.28) !important;
+  --gold: #dc0213 !important;          /* legado: "gold" vira vermelho */
+  --gold2: #ff4757 !important;         /* legado: "gold2" vira vermelho claro */
+  --text: #f5f5f5 !important;
+  --muted: #b8b8b8 !important;
+  --blue: #dc0213 !important;
+  --blue2: #ff4757 !important;
+  --white: #ffffff !important;
+  --black: #050505 !important;
+  --theme-login-glow: #33030a !important;
+  --theme-login-card: #1a1a1a !important;
+  --red: #ff5263 !important; /* erro/ausente: harmoniza c/ o vermelho da logo, 6.44:1 sobre #050505 */
+  /* --green: mantido (semântica de presença/ok) */
 
   /* ui-v2.css */
-  --sf-black: #090806 !important;
-  --sf-panel: #14100c !important;
-  --sf-panel-2: #1d1712 !important;
-  --sf-line: rgba(240, 122, 58, 0.28) !important;
-  --sf-gold: #e05314 !important;       /* legado */
-  --sf-gold-bright: #ff8a4c !important;/* legado */
-  --sf-blue: #e05314 !important;
-  --sf-blue-bright: #ff8a4c !important;
-  --sf-blue-deep: #a83a10 !important;
-  --sf-muted: #c4ad93 !important;
-  --sf-text: #f7ead9 !important;
+  --sf-black: #050505 !important;
+  --sf-panel: #141414 !important;
+  --sf-panel-2: #1c1c1c !important;
+  --sf-line: rgba(255, 71, 87, 0.28) !important;
+  --sf-gold: #dc0213 !important;       /* legado */
+  --sf-gold-bright: #ff4757 !important;/* legado */
+  --sf-blue: #dc0213 !important;
+  --sf-blue-bright: #ff4757 !important;
+  --sf-blue-deep: #a8000e !important;
+  --sf-muted: #b8b8b8 !important;
+  --sf-text: #f5f5f5 !important;
 
   /* theme-customizer.js (gravadas inline em <html>) */
-  --sf-bg: #090806 !important;
-  --sf-surface: #14100c !important;
-  --sf-border: rgba(240, 122, 58, 0.28) !important;
-  --sf-text-muted: #c4ad93 !important;
-  --sf-accent: #e05314 !important;
-  --sf-accent-soft: rgba(224, 83, 20, 0.16) !important;
+  --sf-bg: #050505 !important;
+  --sf-surface: #141414 !important;
+  --sf-border: rgba(255, 71, 87, 0.28) !important;
+  --sf-text-muted: #b8b8b8 !important;
+  --sf-accent: #dc0213 !important;
+  --sf-accent-soft: rgba(220, 2, 19, 0.16) !important;
   /* --sf-font-family, --sf-radius, --sf-pill-radius, --sf-card-pad,
      --sf-grid-gap, --sf-scale, --radius, --user-font-scale:
      não são cor — fora do escopo, não tocadas. */
 
-  accent-color: #e05314 !important;
+  accent-color: #dc0213 !important;
   color-scheme: dark !important;
 }
 
 /* Contraste reforçado (body.high-contrast redefinia vars no index.html) */
 body.high-contrast {
-  --text: #ebd7c2 !important;
-  --muted: #e8d5bd !important;
-  --line: #ff8a4c !important;
-  --surface: #090806 !important;
-  --gold: #f07a3a !important;
-  --gold2: #ffb38a !important;
+  --text: #ffffff !important;
+  --muted: #e8e8e8 !important;
+  --line: #ff4757 !important;
+  --surface: #050505 !important;
+  --gold: #ff2a3c !important;
+  --gold2: #ff8a96 !important;
 }
 
 /* --------------------------------------------------------------------------
    2. Base: fundo, texto, seleção, scrollbar, foco, links, campos
    -------------------------------------------------------------------------- */
 html {
-  accent-color: #e05314 !important;
-  scrollbar-color: #8a3d16 #090806 !important;
+  accent-color: #dc0213 !important;
+  scrollbar-color: #99000d #050505 !important;
 }
 body {
-  background: radial-gradient(ellipse at 50% -12%, rgba(224, 83, 20, 0.14), transparent 42%),
-    linear-gradient(180deg, #0d0a07 0%, #090806 42%, #050403 100%) !important;
-  color: #f7ead9 !important;
+  background: radial-gradient(ellipse at 50% -12%, rgba(220, 2, 19, 0.14), transparent 42%),
+    linear-gradient(180deg, #0a0a0a 0%, #050505 42%, #000000 100%) !important;
+  color: #f5f5f5 !important;
 }
-::selection { background: #e05314 !important; color: #090806 !important; }
-::-webkit-scrollbar-track { background: #090806 !important; }
-::-webkit-scrollbar-thumb { background: #8a3d16 !important; }
-::-webkit-scrollbar-thumb:hover { background: #e05314 !important; }
+::selection { background: #dc0213 !important; color: #ffffff !important; }
+::-webkit-scrollbar-track { background: #050505 !important; }
+::-webkit-scrollbar-thumb { background: #99000d !important; }
+::-webkit-scrollbar-thumb:hover { background: #dc0213 !important; }
 
-a { color: #ff8a4c !important; }
+a { color: #ff4757 !important; }
 input, select, textarea {
-  background-color: #100c09 !important;
-  border-color: #453225 !important;
-  color: #f7ead9 !important;
-  caret-color: #ff8a4c !important;
+  background-color: #101010 !important;
+  border-color: #3a3a3a !important;
+  color: #f5f5f5 !important;
+  caret-color: #ff4757 !important;
 }
-input:focus, select:focus, textarea:focus { border-color: #e05314 !important; }
-input::placeholder, textarea::placeholder { color: #a08b74 !important; }
+input:focus, select:focus, textarea:focus { border-color: #dc0213 !important; }
+input::placeholder, textarea::placeholder { color: #a3a3a3 !important; }
 input:-webkit-autofill, textarea:-webkit-autofill, select:-webkit-autofill {
-  -webkit-text-fill-color: #f7ead9 !important;
-  -webkit-box-shadow: 0 0 0 60px #1a120c inset !important;
-  caret-color: #ff8a4c !important;
+  -webkit-text-fill-color: #f5f5f5 !important;
+  -webkit-box-shadow: 0 0 0 60px #1a1a1a inset !important;
+  caret-color: #ff4757 !important;
 }
-.toggle-row input, .toggle-row input[type="checkbox"] { accent-color: #e05314 !important; }
+.toggle-row input, .toggle-row input[type="checkbox"] { accent-color: #dc0213 !important; }
 body.keyboard-focus button:focus-visible,
 body.keyboard-focus input:focus-visible,
 body.keyboard-focus select:focus-visible,
@@ -150,33 +170,33 @@ body.keyboard-focus textarea:focus-visible,
 .bottom-nav button:focus-visible,
 .toggle-row input[type="checkbox"]:focus-visible,
 .settings-accordion .toggle-row input[type="checkbox"]:focus-visible {
-  outline-color: #ff8a4c !important;
+  outline-color: #ff4757 !important;
 }
 
 /* --------------------------------------------------------------------------
-   3. Superfícies e bordas estruturais (pretos quentes, linha laranja)
+   3. Superfícies e bordas estruturais (pretos neutros, linha vermelha)
    -------------------------------------------------------------------------- */
-.sidebar { background-color: #0d0a07 !important; border-color: rgba(240, 122, 58, 0.22) !important; }
-.topbar { border-bottom-color: rgba(240, 122, 58, 0.22) !important; }
+.sidebar { background-color: #0a0a0a !important; border-color: rgba(255, 71, 87, 0.22) !important; }
+.topbar { border-bottom-color: rgba(255, 71, 87, 0.22) !important; }
 .panel, .stat-card, .person-card, .training-card,
 .dashboard-stat-card, .settings-accordion > .panel {
-  background-color: #14100c !important;
-  border-color: rgba(240, 122, 58, 0.24) !important;
+  background-color: #141414 !important;
+  border-color: rgba(255, 71, 87, 0.24) !important;
 }
-.stat-card:hover { border-color: #e05314 !important; }
-#page-dashboard .panel, #page-dashboard .stat-card { border-color: rgba(240, 122, 58, 0.3) !important; }
-dialog { background-color: #17120d !important; border-color: #6b3a22 !important; color: #f7ead9 !important; }
-dialog::backdrop { background-color: rgba(5, 3, 2, 0.78) !important; }
-#toast { background-color: #ebd7c2 !important; color: #120d09 !important; }
+.stat-card:hover { border-color: #dc0213 !important; }
+#page-dashboard .panel, #page-dashboard .stat-card { border-color: rgba(255, 71, 87, 0.3) !important; }
+dialog { background-color: #171717 !important; border-color: #6e1420 !important; color: #f5f5f5 !important; }
+dialog::backdrop { background-color: rgba(0, 0, 0, 0.78) !important; }
+#toast { background-color: #ffffff !important; color: #0d0d0d !important; }
 .bottom-nav {
-  background-color: rgba(9, 8, 6, 0.97) !important;
-  border-top-color: rgba(240, 122, 58, 0.3) !important;
+  background-color: rgba(5, 5, 5, 0.97) !important;
+  border-top-color: rgba(255, 71, 87, 0.3) !important;
 }
-.empty-state { border-color: #4a3628 !important; color: #c4ad93 !important; }
-th, td, .roster-row { border-bottom-color: rgba(240, 122, 58, 0.18) !important; }
+.empty-state { border-color: #3a3a3a !important; color: #b8b8b8 !important; }
+th, td, .roster-row { border-bottom-color: rgba(255, 71, 87, 0.18) !important; }
 
 /* --------------------------------------------------------------------------
-   4. Texto de destaque -> laranja claro / creme
+   4. Texto de destaque -> vermelho claro / branco
    -------------------------------------------------------------------------- */
 .eyebrow, #page-dashboard .eyebrow,
 .brand small, .hero-kicker, .stat-icon, #page-dashboard .stat-icon,
@@ -208,296 +228,296 @@ th, td, .roster-row { border-bottom-color: rgba(240, 122, 58, 0.18) !important; 
 .sf-score-actions button, .sf-quick-prompts button,
 .sf-module-row button, .sf-module-chip,
 .pill-tag, .cloud-state-banner, .personal-attendance-row strong {
-  color: #ff8a4c !important;
+  color: #ff4757 !important;
 }
-#page-dashboard .hero h2 em { text-shadow: 0 2px 16px rgba(224, 83, 20, 0.4) !important; }
-.security-callout { color: #ffd9bd !important; }
-.security-callout p { color: #e0c4a6 !important; }
-.sf-module-answer { color: #f3e2cd !important; }
-.calendar-day.today:not(.selected) { border-color: #e05314 !important; }
+#page-dashboard .hero h2 em { text-shadow: 0 2px 16px rgba(220, 2, 19, 0.4) !important; }
+.security-callout { color: #ffd6da !important; }
+.security-callout p { color: #d9d9d9 !important; }
+.sf-module-answer { color: #f0f0f0 !important; }
+.calendar-day.today:not(.selected) { border-color: #dc0213 !important; }
 
 /* --------------------------------------------------------------------------
-   5. Fundos preenchidos -> laranja escuro (texto creme)
+   5. Fundos preenchidos -> vermelho escuro (texto branco)
    -------------------------------------------------------------------------- */
 .primary-btn, .attendance-cta, .profile-edit-main, .sf-module-action,
 .chat-compose button, .chat-compose button[type="submit"],
 .chat-tabs button.active, .chat-head-icon, .profile-avatar-edit,
 .calendar-day.selected, .chat-fab {
-  background: linear-gradient(145deg, #a83a10, #7a2808) !important; /* laranja escuro: creme >=4.5:1 */
-  border-color: #f07a3a !important;
-  color: #ebd7c2 !important;
+  background: linear-gradient(145deg, #a8000e, #7d000a) !important; /* vermelho escuro: branco 7.86:1 / 11.19:1 */
+  border-color: #ff2a3c !important;
+  color: #ffffff !important;
 }
-.primary-btn:hover { background: linear-gradient(145deg, #f07a3a, #e05314) !important; }
-.primary-btn { box-shadow: 0 5px 16px rgba(224, 83, 20, 0.3) !important; }
+.primary-btn:hover { background: linear-gradient(145deg, #ff5c6c, #ff2a3c) !important; } /* texto preto: >=5.48:1 nas duas pontas */
+.primary-btn { box-shadow: 0 5px 16px rgba(220, 2, 19, 0.3) !important; }
 .chat-fab {
-  box-shadow: 0 8px 30px rgba(224, 83, 20, 0.45), 0 0 0 7px rgba(224, 83, 20, 0.14) !important;
+  box-shadow: 0 8px 30px rgba(220, 2, 19, 0.45), 0 0 0 7px rgba(220, 2, 19, 0.14) !important;
 }
 .attendance-cta, .profile-edit-main, .sf-module-action {
-  box-shadow: 0 6px 18px rgba(224, 83, 20, 0.35) !important;
+  box-shadow: 0 6px 18px rgba(220, 2, 19, 0.35) !important;
 }
-.calendar-day.selected { box-shadow: 0 3px 12px rgba(224, 83, 20, 0.45) !important; }
-.calendar-day i, .calendar-legend span { background-color: #e05314 !important; }
-.calendar-day.selected i { background-color: #ebd7c2 !important; }
+.calendar-day.selected { box-shadow: 0 3px 12px rgba(220, 2, 19, 0.45) !important; }
+.calendar-day i, .calendar-legend span { background-color: #dc0213 !important; }
+.calendar-day.selected i { background-color: #ffffff !important; }
 .gold-dot, .status-dot, .demo-indicator .status-dot {
-  background-color: #e05314 !important;
-  box-shadow: 0 0 10px rgba(224, 83, 20, 0.6) !important;
+  background-color: #dc0213 !important;
+  box-shadow: 0 0 10px rgba(220, 2, 19, 0.6) !important;
 }
 /* interruptores ligados (havia regra legada com !important) */
 .toggle-row input[type="checkbox"]:checked,
 .settings-accordion .toggle-row input[type="checkbox"]:checked {
-  background-color: #a83a10 !important;
-  border-color: #ff8a4c !important;
+  background-color: #a8000e !important;
+  border-color: #ff4757 !important;
 }
 .toggle-row input[type="checkbox"]:checked::before,
 .settings-accordion .toggle-row input[type="checkbox"]:checked::before {
-  background-color: #ebd7c2 !important;
+  background-color: #ffffff !important;
 }
 .toggle-row input[type="checkbox"],
-.settings-accordion .toggle-row input[type="checkbox"] { border-color: #7a4a2c !important; }
+.settings-accordion .toggle-row input[type="checkbox"] { border-color: #666666 !important; }
 /* botão central da barra inferior (havia regra legada com !important) */
 .bottom-nav .calendar-nav-button span,
 .bottom-nav .calendar-nav-button .nav-icon {
-  background: radial-gradient(circle at 35% 25%, #a83a10, #7a2808) !important; /* icone creme >=4.5:1 */
-  border-color: #ff8a4c !important;
-  color: #ebd7c2 !important;
-  box-shadow: 0 0 0 5px rgba(224, 83, 20, 0.16), 0 4px 15px rgba(0, 0, 0, 0.6) !important;
+  background: radial-gradient(circle at 35% 25%, #a8000e, #7d000a) !important; /* icone branco >=7.86:1 */
+  border-color: #ff4757 !important;
+  color: #ffffff !important;
+  box-shadow: 0 0 0 5px rgba(220, 2, 19, 0.16), 0 4px 15px rgba(0, 0, 0, 0.6) !important;
 }
-.bottom-nav .calendar-nav-button .nav-icon svg { stroke: #ebd7c2 !important; }
-.bottom-nav button.active span { filter: drop-shadow(0 0 6px rgba(224, 83, 20, 0.55)) !important; }
-.bottom-nav button .nav-icon { filter: drop-shadow(0 1px 3px rgba(224, 83, 20, 0.25)) !important; }
-.bottom-nav button.active .nav-icon { filter: drop-shadow(0 0 7px rgba(224, 83, 20, 0.6)) !important; }
+.bottom-nav .calendar-nav-button .nav-icon svg { stroke: #ffffff !important; }
+.bottom-nav button.active span { filter: drop-shadow(0 0 6px rgba(220, 2, 19, 0.55)) !important; }
+.bottom-nav button .nav-icon { filter: drop-shadow(0 1px 3px rgba(220, 2, 19, 0.25)) !important; }
+.bottom-nav button.active .nav-icon { filter: drop-shadow(0 0 7px rgba(220, 2, 19, 0.6)) !important; }
 
 /* --------------------------------------------------------------------------
-   6. Fundos escuros -> preto quente / marrom-laranja
+   6. Fundos escuros -> preto neutro / vermelho escuro
    -------------------------------------------------------------------------- */
 .brand-mark, .brand-mark.small {
-  background: radial-gradient(circle at 35% 20%, #2a1a10, #0d0a07 72%) !important;
-  border-color: #e05314 !important;
-  color: #ff8a4c !important;
-  box-shadow: 0 0 20px rgba(224, 83, 20, 0.25) !important;
+  background: radial-gradient(circle at 35% 20%, #1f1f1f, #0a0a0a 72%) !important;
+  border-color: #dc0213 !important;
+  color: #ff4757 !important;
+  box-shadow: 0 0 20px rgba(220, 2, 19, 0.25) !important;
 }
 .nav-item.active, .nav-item:hover,
 .setting-tab.active, .setting-tab:hover,
 .custom-option:hover, .custom-option.selected,
 .theme-choice.selected, .date-block {
-  background-color: #2b1b11 !important;
+  background-color: #2b0d11 !important;
 }
 .avatar, .role-icon, .dashboard-avatar, .profile-avatar-wrap {
-  background: radial-gradient(circle at 35% 22%, #3d2110, #100b07 75%) !important;
-  border-color: #e05314 !important;
-  color: #ffb38a !important;
+  background: radial-gradient(circle at 35% 22%, #2b0d11, #0d0d0d 75%) !important;
+  border-color: #dc0213 !important;
+  color: #ff8a96 !important;
 }
-.profile-avatar-wrap { box-shadow: 0 0 0 5px rgba(224, 83, 20, 0.12), 0 0 29px rgba(224, 83, 20, 0.28) !important; }
-.dashboard-avatar { box-shadow: 0 0 20px rgba(224, 83, 20, 0.22) !important; }
+.profile-avatar-wrap { box-shadow: 0 0 0 5px rgba(220, 2, 19, 0.12), 0 0 29px rgba(220, 2, 19, 0.28) !important; }
+.dashboard-avatar { box-shadow: 0 0 20px rgba(220, 2, 19, 0.22) !important; }
 .hero, #page-dashboard .hero, #page-dashboard .sf-hero {
-  background: radial-gradient(ellipse at 82% 65%, rgba(224, 83, 20, 0.28), transparent 31%),
-    linear-gradient(105deg, #090806 0%, #1c1109 53%, #381a09 100%) !important;
-  border-color: #8a3d16 !important;
-  box-shadow: inset 0 0 36px rgba(224, 83, 20, 0.12), 0 12px 30px rgba(0, 0, 0, 0.5) !important;
+  background: radial-gradient(ellipse at 82% 65%, rgba(220, 2, 19, 0.28), transparent 31%),
+    linear-gradient(105deg, #050505 0%, #171717 53%, #260309 100%) !important;
+  border-color: #99000d !important;
+  box-shadow: inset 0 0 36px rgba(220, 2, 19, 0.12), 0 12px 30px rgba(0, 0, 0, 0.5) !important;
 }
 .hero:after, #page-dashboard .hero:after {
-  background: linear-gradient(90deg, transparent, #f07a3a, transparent) !important;
-  border-color: rgba(255, 138, 76, 0.35) !important;
-  box-shadow: 0 0 14px rgba(224, 83, 20, 0.55) !important;
-  filter: drop-shadow(0 0 16px rgba(224, 83, 20, 0.5)) !important;
+  background: linear-gradient(90deg, transparent, #ff2a3c, transparent) !important;
+  border-color: rgba(255, 71, 87, 0.35) !important;
+  box-shadow: 0 0 14px rgba(220, 2, 19, 0.55) !important;
+  filter: drop-shadow(0 0 16px rgba(220, 2, 19, 0.5)) !important;
 }
 #page-dashboard .hero:before {
-  background: linear-gradient(90deg, transparent 55%, rgba(224, 83, 20, 0.1)),
-    repeating-linear-gradient(135deg, transparent 0 38px, rgba(235, 215, 194, 0.03) 39px 40px) !important;
+  background: linear-gradient(90deg, transparent 55%, rgba(220, 2, 19, 0.1)),
+    repeating-linear-gradient(135deg, transparent 0 38px, rgba(255, 255, 255, 0.03) 39px 40px) !important;
 }
 .hero-ball {
-  color: rgba(255, 138, 76, 0.55) !important;
-  border-color: rgba(255, 138, 76, 0.4) !important;
-  background: radial-gradient(circle, rgba(168, 58, 16, 0.55) 0, rgba(23, 13, 7, 0.6) 60%, transparent 62%) !important;
-  filter: drop-shadow(0 7px 15px rgba(224, 83, 20, 0.4)) !important;
+  color: rgba(255, 71, 87, 0.55) !important;
+  border-color: rgba(255, 71, 87, 0.4) !important;
+  background: radial-gradient(circle, rgba(168, 0, 14, 0.55) 0, rgba(18, 18, 18, 0.6) 60%, transparent 62%) !important;
+  filter: drop-shadow(0 7px 15px rgba(220, 2, 19, 0.4)) !important;
 }
 .dashboard-hero {
-  border-color: rgba(255, 138, 76, 0.45) !important;
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45), 0 0 25px rgba(224, 83, 20, 0.18) !important;
+  border-color: rgba(255, 71, 87, 0.45) !important;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45), 0 0 25px rgba(220, 2, 19, 0.18) !important;
 }
 .dashboard-hero-glow, .dashboard-hero-image, .sf-emblem {
-  filter: drop-shadow(0 0 18px rgba(224, 83, 20, 0.45)) !important;
+  filter: drop-shadow(0 0 18px rgba(220, 2, 19, 0.45)) !important;
 }
 .next-training-card {
-  background: linear-gradient(110deg, #1a120c, #14100c 65%, #2a180d) !important;
-  border-color: rgba(255, 138, 76, 0.35) !important;
+  background: linear-gradient(110deg, #1a1a1a, #141414 65%, #22060b) !important;
+  border-color: rgba(255, 71, 87, 0.35) !important;
 }
 .next-training-card:after {
-  border-color: rgba(255, 138, 76, 0.16) !important;
-  box-shadow: 0 0 0 15px rgba(224, 83, 20, 0.05), 0 0 0 32px rgba(224, 83, 20, 0.04) !important;
+  border-color: rgba(255, 71, 87, 0.16) !important;
+  box-shadow: 0 0 0 15px rgba(220, 2, 19, 0.05), 0 0 0 32px rgba(220, 2, 19, 0.04) !important;
 }
 .next-training-icon, .recent-item-icon, .dashboard-shortcut-grid button > span,
 #page-dashboard .stat-icon, .stat-icon, .profile-permission-note > span,
 .calendar-event-icon, .profile-role-pill {
-  background-color: #2a1a0f !important;
+  background-color: #2a0a0e !important;
 }
 .stat-icon { box-shadow: none !important; }
 .notice, .security-callout, .settings-accordion .security-callout,
 .sf-module-note, .cloud-state-banner {
-  background-color: #1d130c !important;
-  border-color: #6b3a22 !important;
+  background-color: #1a1a1a !important;
+  border-color: #6e1420 !important;
 }
-.notice { border-left-color: #e05314 !important; color: #dcc3a8 !important; }
+.notice { border-left-color: #dc0213 !important; color: #d4d4d4 !important; }
 .profile-showcase-card {
-  background: radial-gradient(ellipse at 50% 0%, #331c0e 0%, #17120d 45%, #14100c 100%) !important;
-  border-color: rgba(255, 138, 76, 0.4) !important;
+  background: radial-gradient(ellipse at 50% 0%, #240308 0%, #171717 45%, #141414 100%) !important;
+  border-color: rgba(255, 71, 87, 0.4) !important;
 }
-.profile-role-pill { border-color: #e05314 !important; color: #ffb38a !important; }
-.quick-actions button { background-color: #1a140f !important; border-color: rgba(240, 122, 58, 0.24) !important; }
-.icon-btn { background-color: #211a14 !important; color: #ecdcc6 !important; border-color: rgba(240, 122, 58, 0.24) !important; }
-.presence-controls button { background-color: #1c1611 !important; border-color: rgba(240, 122, 58, 0.24) !important; }
+.profile-role-pill { border-color: #dc0213 !important; color: #ff8a96 !important; }
+.quick-actions button { background-color: #1a1a1a !important; border-color: rgba(255, 71, 87, 0.24) !important; }
+.icon-btn { background-color: #212121 !important; color: #ededed !important; border-color: rgba(255, 71, 87, 0.24) !important; }
+.presence-controls button { background-color: #1c1c1c !important; border-color: rgba(255, 71, 87, 0.24) !important; }
 /* presença: verde/vermelho semânticos preservados, só reforça a seleção */
 #page-attendance button[aria-pressed="true"], #page-attendance .is-selected {
-  border-color: #e05314 !important;
-  box-shadow: 0 0 0 2px rgba(224, 83, 20, 0.55) !important;
+  border-color: #dc0213 !important;
+  box-shadow: 0 0 0 2px rgba(220, 2, 19, 0.55) !important;
 }
 #page-attendance .presence-controls button.selected {
-  outline-color: rgba(255, 138, 76, 0.75) !important;
+  outline-color: rgba(255, 71, 87, 0.75) !important;
 }
 #page-attendance .attendance-card {
-  background: linear-gradient(145deg, rgba(36, 22, 13, 0.96), rgba(18, 13, 9, 0.98)) !important;
-  border-color: rgba(255, 138, 76, 0.3) !important;
+  background: linear-gradient(145deg, rgba(28, 28, 28, 0.96), rgba(18, 18, 18, 0.98)) !important;
+  border-color: rgba(255, 71, 87, 0.3) !important;
 }
 #page-attendance .roster-row {
-  background: linear-gradient(120deg, #191310, #130f0b) !important;
-  border-color: rgba(255, 138, 76, 0.2) !important;
+  background: linear-gradient(120deg, #191919, #131313) !important;
+  border-color: rgba(255, 71, 87, 0.2) !important;
 }
-#athleteDialog input[type="file"] { border-color: rgba(255, 138, 76, 0.5) !important; }
-.person-card .athlete-edit-btn { border-color: rgba(255, 138, 76, 0.55) !important; }
+#athleteDialog input[type="file"] { border-color: rgba(255, 71, 87, 0.5) !important; }
+.person-card .athlete-edit-btn { border-color: rgba(255, 71, 87, 0.55) !important; }
 
 /* --------------------------------------------------------------------------
    7. Login / cadastro
    -------------------------------------------------------------------------- */
 .login-screen {
-  background: radial-gradient(circle at 50% 0%, #472008 0, #090806 48%, #050403 100%) !important;
+  background: radial-gradient(circle at 50% 0%, #33030a 0, #050505 48%, #000000 100%) !important;
 }
 .login-card {
-  background: linear-gradient(155deg, #20140d, #120e0a) !important;
-  border-color: #e05314 !important;
+  background: linear-gradient(155deg, #1e1e1e, #121212) !important;
+  border-color: #dc0213 !important;
   box-shadow: 0 25px 80px rgba(0, 0, 0, 0.6) !important;
 }
 .login-emblem {
-  background: radial-gradient(circle at 35% 20%, #2a1a10, #0d0a07 72%) !important;
-  border-color: #e05314 !important;
-  color: #ff8a4c !important;
-  box-shadow: 0 0 28px rgba(224, 83, 20, 0.3) !important;
+  background: radial-gradient(circle at 35% 20%, #1f1f1f, #0a0a0a 72%) !important;
+  border-color: #dc0213 !important;
+  color: #ff4757 !important;
+  box-shadow: 0 0 28px rgba(220, 2, 19, 0.3) !important;
 }
 .password-wrap button {
-  background-color: #2a1a0f !important;
-  border-color: #e05314 !important;
-  color: #ffb38a !important;
+  background-color: #2a0a0e !important;
+  border-color: #dc0213 !important;
+  color: #ff8a96 !important;
 }
-.login-role-switch button { border-color: #6b3a22 !important; }
+.login-role-switch button { border-color: #6e1420 !important; }
 .login-role-switch button.selected {
-  background: linear-gradient(145deg, #5c2a10, #1a1008) !important;
-  border-color: #f07a3a !important;
-  color: #ebd7c2 !important;
-  box-shadow: inset 0 0 0 1px rgba(255, 138, 76, 0.35) !important;
+  background: linear-gradient(145deg, #4a050c, #1a1a1a) !important;
+  border-color: #ff2a3c !important;
+  color: #ffffff !important;
+  box-shadow: inset 0 0 0 1px rgba(255, 71, 87, 0.35) !important;
 }
-.create-account-link { background-color: #1d130c !important; border-color: #e05314 !important; }
-#createAccountForm { border-top-color: rgba(240, 122, 58, 0.25) !important; }
+.create-account-link { background-color: #1a1a1a !important; border-color: #dc0213 !important; }
+#createAccountForm { border-top-color: rgba(255, 71, 87, 0.25) !important; }
 
 /* --------------------------------------------------------------------------
    8. Chat
    -------------------------------------------------------------------------- */
 .chat-window {
-  background-color: rgba(16, 12, 9, 0.97) !important;
-  border-color: #6b3a22 !important;
-  box-shadow: 0 25px 90px rgba(0, 0, 0, 0.7), 0 0 35px rgba(224, 83, 20, 0.14) !important;
+  background-color: rgba(16, 16, 16, 0.97) !important;
+  border-color: #6e1420 !important;
+  box-shadow: 0 25px 90px rgba(0, 0, 0, 0.7), 0 0 35px rgba(220, 2, 19, 0.14) !important;
 }
 .chat-head {
-  background: linear-gradient(110deg, #2a180d, #120e0a) !important;
-  border-bottom-color: rgba(240, 122, 58, 0.25) !important;
+  background: linear-gradient(110deg, #22060b, #121212) !important;
+  border-bottom-color: rgba(255, 71, 87, 0.25) !important;
 }
-.chat-head-actions button { border-color: #6b3a22 !important; }
+.chat-head-actions button { border-color: #6e1420 !important; }
 .chat-tools button, .chat-compose button:first-child {
-  background-color: #1a140f !important;
-  border-color: #6b3a22 !important;
+  background-color: #1a1a1a !important;
+  border-color: #6e1420 !important;
 }
 .chat-avatar {
-  background: linear-gradient(140deg, #5c2a10, #18110c) !important;
-  border-color: #e05314 !important;
+  background: linear-gradient(140deg, #4a050c, #181818) !important;
+  border-color: #dc0213 !important;
 }
 .chat-message.mine p, .chat-message.mine .chat-bubble {
-  background-color: #4a220c !important;
-  border-color: #e05314 !important;
-  color: #ebd7c2 !important;
+  background-color: #3d040a !important;
+  border-color: #dc0213 !important;
+  color: #ffffff !important;
 }
-.chat-message-actions button, .chat-attachment, .chat-file-card { border-color: #6b3a22 !important; }
-.chat-reply-preview { background-color: #1d130c !important; border-left-color: #e05314 !important; }
+.chat-message-actions button, .chat-attachment, .chat-file-card { border-color: #6e1420 !important; }
+.chat-reply-preview { background-color: #1a1a1a !important; border-left-color: #dc0213 !important; }
 .chat-unread-action, .chat-leave button {
-  background-color: #2a1a0f !important;
-  border-color: #6b3a22 !important;
+  background-color: #2a0a0e !important;
+  border-color: #6e1420 !important;
 }
 
 /* --------------------------------------------------------------------------
    9. Configurações, calendário, perfil, módulos e nuvem — bordas/fundos
    -------------------------------------------------------------------------- */
 .settings-accordion > summary {
-  background: linear-gradient(110deg, #24160d, #120e0a) !important;
-  border-color: #6b3a22 !important;
+  background: linear-gradient(110deg, #1f0a0d, #121212) !important;
+  border-color: #6e1420 !important;
 }
-.settings-accordion[open] > summary { border-color: #e05314 !important; }
+.settings-accordion[open] > summary { border-color: #dc0213 !important; }
 .settings-accordion .role-card, .role-card {
-  background-color: #17120d !important;
-  border-color: rgba(240, 122, 58, 0.3) !important;
+  background-color: #171717 !important;
+  border-color: rgba(255, 71, 87, 0.3) !important;
 }
-.settings-account-actions button { border-color: rgba(240, 122, 58, 0.28) !important; }
+.settings-account-actions button { border-color: rgba(255, 71, 87, 0.28) !important; }
 .settings-search-wrap input, .profile-form-grid input,
 .profile-form-grid select, .profile-form-grid textarea,
 .sf-module-panel input, .sf-module-panel select, .sf-module-panel textarea {
-  border-color: #453225 !important;
+  border-color: #3a3a3a !important;
 }
 .custom-select-trigger {
-  background-color: #17120d !important;
-  border-color: #453225 !important;
-  color: #f7ead9 !important;
+  background-color: #171717 !important;
+  border-color: #3a3a3a !important;
+  color: #f5f5f5 !important;
 }
 .custom-select.open .custom-select-trigger {
-  border-color: #e05314 !important;
-  box-shadow: 0 0 0 3px rgba(224, 83, 20, 0.22) !important;
+  border-color: #dc0213 !important;
+  box-shadow: 0 0 0 3px rgba(220, 2, 19, 0.22) !important;
 }
-.custom-select-menu { background-color: #1a120c !important; border-color: #6b3a22 !important; }
-.custom-option { color: #f3e2cd !important; }
-.theme-choice { background-color: #17120d !important; border-color: rgba(240, 122, 58, 0.24) !important; color: #f7ead9 !important; }
-.theme-choice.selected { border-color: #e05314 !important; }
+.custom-select-menu { background-color: #1a1a1a !important; border-color: #6e1420 !important; }
+.custom-option { color: #f0f0f0 !important; }
+.theme-choice { background-color: #171717 !important; border-color: rgba(255, 71, 87, 0.24) !important; color: #f5f5f5 !important; }
+.theme-choice.selected { border-color: #dc0213 !important; }
 .top-notification-button, .notification-bell {
-  background: linear-gradient(145deg, #2a1a0f, #120e0a) !important;
-  border-color: rgba(255, 138, 76, 0.5) !important;
-  color: #ffb38a !important;
+  background: linear-gradient(145deg, #2a0a0e, #121212) !important;
+  border-color: rgba(255, 71, 87, 0.5) !important;
+  color: #ff8a96 !important;
 }
 .calendar-panel, .calendar-events-panel, .profile-editor-card,
 .profile-permission-note, .dashboard-shortcut-grid button,
 .dashboard-athlete-links .dashboard-shortcut-grid button {
-  border-color: rgba(240, 122, 58, 0.3) !important;
+  border-color: rgba(255, 71, 87, 0.3) !important;
 }
 .dashboard-athlete-links .dashboard-shortcut-grid button {
-  background: linear-gradient(145deg, #24160d, #120e0a) !important;
+  background: linear-gradient(145deg, #1f0a0d, #121212) !important;
 }
-.calendar-month-toolbar button { background-color: #2a1a0f !important; border-color: #6b3a22 !important; }
-.pill-tag { border-color: #6b3a22 !important; }
-.role-tag { border-color: #6b3a22 !important; }
+.calendar-month-toolbar button { background-color: #2a0a0e !important; border-color: #6e1420 !important; }
+.pill-tag { border-color: #6e1420 !important; }
+.role-tag { border-color: #6e1420 !important; }
 .sf-module-card, .sf-module-panel, .sf-module-metric, .sf-assistant-answer {
-  border-color: rgba(240, 122, 58, 0.28) !important;
+  border-color: rgba(255, 71, 87, 0.28) !important;
 }
-.sf-module-card .sf-module-icon { stroke: #ff8a4c !important; }
+.sf-module-card .sf-module-icon { stroke: #ff4757 !important; }
 .sf-module-row button, .sf-module-chip, .sf-score-actions button,
 .sf-quick-prompts button, .sf-gallery-video > a span {
-  background-color: #24160d !important;
-  border-color: #6b3a22 !important;
+  background-color: #1f0a0d !important;
+  border-color: #6e1420 !important;
 }
-.sf-module-empty { border-color: #6b3a22 !important; }
-.sf-module-answer { background-color: #15100c !important; border-color: #6b3a22 !important; }
-.sf-court-wrap, .sf-score-side { border-color: #6b3a22 !important; }
-.sf-gallery-item { border-color: rgba(240, 122, 58, 0.3) !important; }
-.sf-gallery-item button { border-color: #e05314 !important; }
+.sf-module-empty { border-color: #6e1420 !important; }
+.sf-module-answer { background-color: #151515 !important; border-color: #6e1420 !important; }
+.sf-court-wrap, .sf-score-side { border-color: #6e1420 !important; }
+.sf-gallery-item { border-color: rgba(255, 71, 87, 0.3) !important; }
+.sf-gallery-item button { border-color: #dc0213 !important; }
 .sf-gallery-video {
-  background: radial-gradient(circle at 50% 35%, #4a220c, #120e0a 65%) !important;
+  background: radial-gradient(circle at 50% 35%, #3d040a, #121212 65%) !important;
 }
-.sf-gallery-video > a span { border-color: #e05314 !important; }
-.sf-performance-bar-row i { background: linear-gradient(90deg, #a83a10, #ff8a4c) !important; }
-.sf-plan-session { border-left-color: #e05314 !important; }
-.personal-attendance-row { border-color: rgba(240, 122, 58, 0.28) !important; }
+.sf-gallery-video > a span { border-color: #dc0213 !important; }
+.sf-performance-bar-row i { background: linear-gradient(90deg, #a8000e, #ff4757) !important; }
+.sf-plan-session { border-left-color: #dc0213 !important; }
+.personal-attendance-row { border-color: rgba(255, 71, 87, 0.28) !important; }
 
 /* --------------------------------------------------------------------------
    10. Amostras de tema legado (inclusive style="" inline do tema "gold")
@@ -507,15 +527,15 @@ th, td, .roster-row { border-bottom-color: rgba(240, 122, 58, 0.18) !important; 
 .gold-swatch, .yellow-swatch,
 [data-theme-choice="gold"] .theme-swatch,
 [data-theme-choice="sol"] .theme-swatch {
-  background: linear-gradient(90deg, #090806 50%, #e05314 50%) !important;
+  background: linear-gradient(90deg, #050505 50%, #dc0213 50%) !important;
 }
-.blue-swatch { background: linear-gradient(90deg, #090806 50%, #e05314 50%) !important; }
+.blue-swatch { background: linear-gradient(90deg, #050505 50%, #dc0213 50%) !important; }
 
 /* --------------------------------------------------------------------------
    11. SVG inline / ícones que herdam cor
    -------------------------------------------------------------------------- */
 .nav-icon svg, .bottom-nav button .nav-icon svg { stroke: currentColor !important; }
-.sf-module-icon { stroke: #ff8a4c !important; }
+.sf-module-icon { stroke: #ff4757 !important; }
 
 /* Integracao 100% online: badges, overflow e contraste (auditoria interface) */
 .sf-avisos-badge[hidden],.top-notification-button i[hidden],.notification-bell i[hidden],.sf-nav-badge[hidden]{display:none!important}
@@ -526,8 +546,8 @@ th, td, .roster-row { border-bottom-color: rgba(240, 122, 58, 0.18) !important; 
 .roster-row .card-main strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(max-width:480px){.roster-row{flex-wrap:wrap}.presence-controls{margin-left:auto}}
 td{overflow-wrap:anywhere}
-input::placeholder,textarea::placeholder{color:#c9b299!important}
-.primary-btn:hover{color:#090806!important}
+input::placeholder,textarea::placeholder{color:#bdbdbd!important}
+.primary-btn:hover{color:#050505!important}
 .dashboard-stat-card>span,.stat-card span{font-size:11px!important}
 .bottom-nav button small{font-size:11px!important}
 
@@ -550,10 +570,10 @@ input::placeholder,textarea::placeholder{color:#c9b299!important}
 /* Aviso automático do dia (treino/jogo de hoje) — some no dia seguinte. */
 .sf-today-banner{display:grid;gap:8px;margin:12px 0}
 .sf-today-banner-item{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:baseline;
-  padding:13px 16px;border:1px solid #9c471c;border-radius:14px;
-  background:linear-gradient(105deg,#140e09,#26180e);color:#ebd7c2!important}
-.sf-today-banner-item strong{color:#ebd7c2!important;font-size:15px}
-.sf-today-banner-item span{color:#ffb38a!important;font-size:13px}
+  padding:13px 16px;border:1px solid #c80010;border-radius:14px;
+  background:linear-gradient(105deg,#141414,#2b0d11);color:#ffffff!important}
+.sf-today-banner-item strong{color:#ffffff!important;font-size:15px}
+.sf-today-banner-item span{color:#ff8a96!important;font-size:13px}
 
 /* --------------------------------------------------------------------------
    12. Interface (exceção ao escopo de cor, a pedido): tamanho de texto
@@ -648,11 +668,11 @@ input, textarea, select,
   user-select: text !important;
   -webkit-touch-callout: default !important;
 }
-/* Seleção onde ela é permitida, na paleta preto/laranja/creme
+/* Seleção onde ela é permitida, na paleta preto/vermelho/branco
    (mesma cor do ::selection global da seção 2, aqui explícita). */
 input::selection, textarea::selection,
 [contenteditable]:not([contenteditable="false"])::selection,
 .sf-texto-copiavel::selection, .chat-bubble > p::selection {
-  background: #e05314 !important;
-  color: #090806 !important;
+  background: #dc0213 !important;
+  color: #ffffff !important;
 }

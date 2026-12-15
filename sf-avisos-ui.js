@@ -250,7 +250,7 @@
     if (!renderTimer) renderTimer = setTimeout(flushRenders, 60);
   }
 
-  /* ---------- toast no design do app (preto/laranja/creme) ---------- */
+  /* ---------- toast no design do app (preto/vermelho/branco) ---------- */
   const ICONS = {
     notices: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21h4"/></svg>',
     trainings: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>'
@@ -264,32 +264,32 @@
       #sfAvisosToasts{position:fixed;right:16px;bottom:calc(96px + env(safe-area-inset-bottom));
         z-index:1200;display:grid;gap:10px;width:min(380px,calc(100vw - 24px));pointer-events:none}
       .sf-avisos-toast{pointer-events:auto;display:flex;gap:12px;align-items:flex-start;
-        background:linear-gradient(145deg,var(--sf-panel-2,#24180f),var(--sf-panel,#17110b));
-        border:1px solid rgba(255,138,76,.52);border-radius:16px;padding:14px 14px 12px;
-        color:var(--sf-text,#ebd7c2);font-family:'DM Sans',sans-serif;
-        box-shadow:0 18px 44px rgba(0,0,0,.55),0 0 0 1px rgba(224,83,20,.10),0 0 26px rgba(224,83,20,.16);
+        background:linear-gradient(145deg,var(--sf-panel-2,#1a1a1a),var(--sf-panel,#111111));
+        border:1px solid rgba(255,107,107,.52);border-radius:16px;padding:14px 14px 12px;
+        color:var(--sf-text,#ffffff);font-family:'DM Sans',sans-serif;
+        box-shadow:0 18px 44px rgba(0,0,0,.55),0 0 0 1px rgba(218,3,10,.10),0 0 26px rgba(218,3,10,.16);
         animation:sfAvisosIn .28s cubic-bezier(.2,.9,.3,1.2)}
       .sf-avisos-toast.leaving{opacity:0;transform:translateY(8px);transition:.22s ease}
       @keyframes sfAvisosIn{from{opacity:0;transform:translateY(14px) scale(.98)}to{opacity:1;transform:none}}
       .sf-avisos-icon{flex:0 0 38px;width:38px;height:38px;border-radius:12px;display:grid;place-items:center;
-        background:linear-gradient(145deg,#2a1c11,#17110b);border:1px solid rgba(255,138,76,.45);
-        color:var(--sf-orange-bright,#ff8a4c)}
+        background:linear-gradient(145deg,#222222,#111111);border:1px solid rgba(255,107,107,.45);
+        color:var(--sf-orange-bright,#ff6b6b)}
       .sf-avisos-icon svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;
         stroke-linecap:round;stroke-linejoin:round}
       .sf-avisos-copy{flex:1;min-width:0}
       .sf-avisos-eyebrow{margin:0 0 3px;font-size:11px;font-weight:800;letter-spacing:1.8px;
-        color:var(--sf-orange-bright,#ff8a4c)}
+        color:var(--sf-orange-bright,#ff6b6b)}
       .sf-avisos-title{margin:0;font:600 calc(18px * var(--user-font-scale,1))/1.2 Oswald,sans-serif;letter-spacing:.2px;overflow-wrap:anywhere}
-      .sf-avisos-body{margin:4px 0 0;font-size:calc(13.5px * var(--user-font-scale,1));line-height:1.45;color:var(--sf-muted,#c9b299);
+      .sf-avisos-body{margin:4px 0 0;font-size:calc(13.5px * var(--user-font-scale,1));line-height:1.45;color:var(--sf-muted,#c9c9c9);
         overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
       .sf-avisos-actions{display:flex;gap:8px;margin-top:10px}
-      .sf-avisos-open{border:1px solid rgba(255,138,76,.55);background:linear-gradient(145deg,#c44a12,#9c3a0d);
+      .sf-avisos-open{border:1px solid rgba(255,107,107,.55);background:linear-gradient(145deg,#b8020a,#8f0207);
         color:#fff;border-radius:10px;min-height:44px;padding:10px 16px;font:700 14px 'DM Sans',sans-serif;cursor:pointer}
-      .sf-avisos-open:focus-visible,.sf-avisos-close:focus-visible{outline:2px solid #ff8a4c;outline-offset:2px}
+      .sf-avisos-open:focus-visible,.sf-avisos-close:focus-visible{outline:2px solid #ff6b6b;outline-offset:2px}
       .sf-avisos-close{flex:0 0 40px;width:40px;height:40px;border-radius:9px;cursor:pointer;
-        background:transparent;border:1px solid rgba(255,138,76,.3);color:var(--sf-muted,#c9b299);font-size:15px;line-height:1}
-      .sf-avisos-badge{position:absolute;right:-5px;top:-5px;background:#b82f2f;color:#fff;font-style:normal;
-        border-radius:50%;font-size:11px;min-width:17px;height:17px;display:grid;place-items:center;border:1px solid #090806}
+        background:transparent;border:1px solid rgba(255,107,107,.3);color:var(--sf-muted,#c9c9c9);font-size:15px;line-height:1}
+      .sf-avisos-badge{position:absolute;right:-5px;top:-5px;background:#da030a;color:#fff;font-style:normal;
+        border-radius:50%;font-size:11px;min-width:17px;height:17px;display:grid;place-items:center;border:1px solid #000000}
       .sf-avisos-pulse i,.sf-avisos-pulse .sf-avisos-badge{animation:sfAvisosPulse .45s ease 2}
       @keyframes sfAvisosPulse{50%{transform:scale(1.45)}}
       @media (max-width:600px){#sfAvisosToasts{left:12px;right:12px;width:auto;

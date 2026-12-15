@@ -1,6 +1,6 @@
 /* ============================================================================
  * Santa Força — sf-controls.js
- * Controles customizados (tema preto / laranja / creme, alvos de toque grandes)
+ * Controles customizados (tema preto / vermelho / branco, alvos de toque grandes)
  *
  * O que faz (enhancement progressivo, sem alterar os arquivos existentes):
  *   1. Substitui visualmente todo <select> por um dropdown customizado.
@@ -111,9 +111,9 @@
 
   /* ---------------- CSS embutido ---------------------------------------- */
   var CSS = [
-    ':root{--sf-black:#090806;--sf-surface:#17110b;--sf-surface2:#24180f;',
-    '--sf-line:#4a3220;--sf-orange:#e05314;--sf-orange-dark:#b54410;--sf-orange-light:#ff8a4c;',
-    '--sf-cream:#ebd7c2;--sf-white:#fff;--sf-muted:#c9b299;--sf-radius:14px}',
+    ':root{--sf-black:#000000;--sf-surface:#111111;--sf-surface2:#1a1a1a;',
+    '--sf-line:#3d3d3d;--sf-orange:#da030a;--sf-orange-dark:#a80208;--sf-orange-light:#ff6b6b;',
+    '--sf-cream:#ffffff;--sf-white:#fff;--sf-muted:#c9c9c9;--sf-radius:14px}',
     '.sf-ctl{position:relative;display:block;width:100%}',
     /* original invisível mas presente: mantém validação/FormData e ancora
        o balão de validação do navegador sobre o botão proxy */
@@ -139,7 +139,7 @@
     /* painel (dropdown / calendário) */
     '.sf-panel{position:fixed;z-index:99990;background:var(--sf-black);color:var(--sf-cream);',
     'border:1.5px solid var(--sf-orange);border-radius:18px;overflow:hidden;',
-    'box-shadow:0 22px 55px rgba(0,0,0,.75),0 0 0 1px rgba(224,83,20,.35);',
+    'box-shadow:0 22px 55px rgba(0,0,0,.75),0 0 0 1px rgba(218,3,10,.35);',
     'font-size:16px;animation:sf-pop .16s ease-out}',
     '@keyframes sf-pop{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}',
     '@media (prefers-reduced-motion:reduce){.sf-panel,.sf-modal-card{animation:none}}',
@@ -210,7 +210,7 @@
     '.sf-time-opt.sf-selected{background:var(--sf-orange);color:var(--sf-white);font-weight:800}',
     /* modal confirm/alert */
     '.sf-modal-overlay{position:fixed;inset:0;z-index:100000;display:grid;place-items:center;',
-    'padding:18px;background:rgba(9,8,6,.78);backdrop-filter:blur(3px);animation:sf-fade .16s ease-out}',
+    'padding:18px;background:rgba(0,0,0,.78);backdrop-filter:blur(3px);animation:sf-fade .16s ease-out}',
     '@keyframes sf-fade{from{opacity:0}to{opacity:1}}',
     '.sf-modal-card{width:min(420px,100%);background:var(--sf-black);color:var(--sf-cream);',
     'border:1.5px solid var(--sf-orange);border-radius:22px;padding:26px 22px 20px;text-align:center;',
@@ -1036,19 +1036,19 @@
       overlay.setAttribute('role','dialog');overlay.setAttribute('aria-modal','true');
       overlay.style.cssText='position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.72);display:grid;place-items:center;padding:20px';
       var box=document.createElement('div');
-      box.style.cssText='width:min(420px,100%);background:#17110b;border:1px solid #e05314;border-radius:18px;padding:22px;color:#ebd7c2;font-family:inherit';
+      box.style.cssText='width:min(420px,100%);background:#111111;border:1px solid #da030a;border-radius:18px;padding:22px;color:#ffffff;font-family:inherit';
       var title=document.createElement('p');title.textContent=message||'';
       title.style.cssText='margin:0 0 14px;font-size:16px;line-height:1.45';
       var input=document.createElement(options.multiline?'textarea':'input');
       if(!options.multiline) input.type=options.type||'text';
       input.value=options.value||'';input.placeholder=options.placeholder||'';
-      input.style.cssText='width:100%;box-sizing:border-box;background:#090806;border:1px solid #4a3220;border-radius:12px;color:#ebd7c2;padding:13px 14px;font-size:16px;outline:none';
+      input.style.cssText='width:100%;box-sizing:border-box;background:#000000;border:1px solid #3d3d3d;border-radius:12px;color:#ffffff;padding:13px 14px;font-size:16px;outline:none';
       var row=document.createElement('div');
       row.style.cssText='display:flex;gap:10px;margin-top:16px';
       var cancel=document.createElement('button');cancel.type='button';cancel.textContent=options.cancelText||'Cancelar';
-      cancel.style.cssText='flex:1;min-height:48px;padding:13px;border-radius:12px;border:1px solid #4a3220;background:transparent;color:#ebd7c2;font-size:15px';
+      cancel.style.cssText='flex:1;min-height:48px;padding:13px;border-radius:12px;border:1px solid #3d3d3d;background:transparent;color:#ffffff;font-size:15px';
       var ok=document.createElement('button');ok.type='button';ok.textContent=options.confirmText||'Confirmar';
-      ok.style.cssText='flex:1;min-height:48px;padding:13px;border-radius:12px;border:0;background:#c44a12;color:#fff;font-size:15px;font-weight:700';
+      ok.style.cssText='flex:1;min-height:48px;padding:13px;border-radius:12px;border:0;background:#b8020a;color:#fff;font-size:15px;font-weight:700';
       function done(v){overlay.remove();document.removeEventListener('keydown',onKey,true);resolve(v);}
       function onKey(e){if(e.key==='Escape'){e.preventDefault();done(null);}else if(e.key==='Enter'&&!options.multiline){e.preventDefault();done(input.value);}}
       cancel.onclick=function(){done(null);};

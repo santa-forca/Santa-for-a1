@@ -1,4 +1,4 @@
-NOTA (estado atual): este texto é o registro de um pacote antigo de correção de interface. Hoje o tema é preto, laranja e creme/branco, com a logo nova SF, os dados e módulos ficam na nuvem (Supabase), a demonstração existe somente no site (o aplicativo nativo/APK não tem demonstração) e o APK é entregue como Santa-Forca.apk pelo workflow do GitHub.
+NOTA (estado atual): este texto é o registro de um pacote antigo de correção de interface. Hoje o tema é preto, vermelho e branco, com a logo nova (escudo SANTA FORÇA branco sobre preto, bola vermelha, igreja/cacto/estrela brancos), os dados e módulos ficam na nuvem (Supabase), a demonstração existe somente no site (o aplicativo nativo/APK não tem demonstração) e o APK é entregue como Santa-Forca.apk pelo workflow do GitHub.
 
 SANTA FORÇA — CORREÇÃO DE INTERFACE
 

@@ -1,4 +1,4 @@
-> **Documento histórico da versão 2.2.0.** A autenticação Supabase está ativa e os módulos ficam na nuvem; tema preto, laranja e creme/branco (logo nova SF); dados e módulos na nuvem (Supabase); demonstração somente no site — o aplicativo nativo (APK) não tem modo demonstração. O texto abaixo fica como registro daquela etapa.
+> **Documento histórico da versão 2.2.0.** A autenticação Supabase está ativa e os módulos ficam na nuvem; tema preto, vermelho e branco (logo nova (escudo SANTA FORÇA branco sobre preto, bola vermelha, igreja/cacto/estrela brancos)); dados e módulos na nuvem (Supabase); demonstração somente no site — o aplicativo nativo (APK) não tem modo demonstração. O texto abaixo fica como registro daquela etapa.
 
 # Login e permissões — Santa Força 2.2.0
 

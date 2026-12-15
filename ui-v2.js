@@ -4,7 +4,7 @@
  *  - badges de notificação sincronizados com os avisos da nuvem
  *    (window.SF_CLOUD_NOTICES + evento "sf:notices-updated");
  *  - resumo do dashboard (próximo treino, atividades recentes, frequência).
- * Tema: preto/laranja/creme. Nenhum diálogo nativo do navegador é usado.
+ * Tema: preto/vermelho/branco. Nenhum diálogo nativo do navegador é usado.
  */
 (() => {
   'use strict';
@@ -47,28 +47,28 @@
     !!window.SF_AUTH_USER || document.body?.classList.contains('app-authenticated');
 
   /* ------------------------------------------------------------------ */
-  /* Estilos gerados — somente preto/laranja/creme                         */
+  /* Estilos gerados — somente preto/vermelho/branco                         */
   /* ------------------------------------------------------------------ */
   function injectGeneratedStyles() {
     if ($('sf-ui-v2-generated-style')) return;
     const style = document.createElement('style');
     style.id = 'sf-ui-v2-generated-style';
     style.textContent = [
-      // Badges de notificação: laranja com texto branco e borda preta.
-      '#topNotificationCount,#dashboardNotificationCount{background:var(--orange,#e05314);color:#fff;border:1px solid var(--black,#090806)}',
+      // Badges de notificação: vermelho com texto branco e borda preta.
+      '#topNotificationCount,#dashboardNotificationCount{background:var(--orange,#da030a);color:#fff;border:1px solid var(--black,#000000)}',
       '#topNotificationCount[hidden],#dashboardNotificationCount[hidden]{display:none!important}',
       // Itens gerados por este arquivo (recentes, frequência, busca, atalhos).
-      '.dashboard-recent-item .recent-item-icon{background:#2a1c11;color:var(--orange2,#ff8a4c)}',
-      '.dashboard-recent-item>i{color:var(--orange,#e05314)}',
-      '.personal-attendance-row{background:#17110b;border-color:#4a3220}',
-      '.personal-attendance-row strong{color:var(--orange2,#ff8a4c)}',
-      '.personal-attendance-row strong[data-status="absent"]{color:var(--muted,#c9b299)}',
-      '.settings-search-wrap>span{color:var(--orange2,#ff8a4c)}',
-      '.settings-search-wrap input:focus{border-color:var(--orange,#e05314);outline:2px solid rgba(224,83,20,.55);outline-offset:1px}',
-      '.settings-admin-grid button span{color:var(--orange2,#ff8a4c)}',
-      '.settings-admin-grid button:hover,.settings-admin-grid button:focus-visible{border-color:var(--orange,#e05314);color:var(--cream,#ebd7c2)}',
+      '.dashboard-recent-item .recent-item-icon{background:#222222;color:var(--orange2,#ff6b6b)}',
+      '.dashboard-recent-item>i{color:var(--orange2,#ff6b6b)}',
+      '.personal-attendance-row{background:#111111;border-color:#3d3d3d}',
+      '.personal-attendance-row strong{color:var(--orange2,#ff6b6b)}',
+      '.personal-attendance-row strong[data-status="absent"]{color:var(--muted,#c9c9c9)}',
+      '.settings-search-wrap>span{color:var(--orange2,#ff6b6b)}',
+      '.settings-search-wrap input:focus{border-color:var(--orange,#da030a);outline:2px solid rgba(218,3,10,.55);outline-offset:1px}',
+      '.settings-admin-grid button span{color:var(--orange2,#ff6b6b)}',
+      '.settings-admin-grid button:hover,.settings-admin-grid button:focus-visible{border-color:var(--orange,#da030a);color:var(--cream,#ffffff)}',
       // Item de navegação atual (aria-current sincronizado abaixo).
-      '#bottomNav button[aria-current="page"],#sideNav button[aria-current="page"]{color:var(--orange2,#ff8a4c)}'
+      '#bottomNav button[aria-current="page"],#sideNav button[aria-current="page"]{color:var(--orange2,#ff6b6b)}'
     ].join('\n');
     document.head.append(style);
   }

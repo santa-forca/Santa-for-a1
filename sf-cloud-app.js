@@ -1503,17 +1503,17 @@
 
   const style = document.createElement("style");
   style.textContent = `
-    .cloud-state-banner{margin:0 0 16px;padding:12px 14px;border:1px solid #c44a12;border-radius:12px;background:#17110b;color:#ebd7c2;font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+    .cloud-state-banner{margin:0 0 16px;padding:12px 14px;border:1px solid #b8020a;border-radius:12px;background:#111111;color:#ffffff;font-size:12px;line-height:1.5;overflow-wrap:anywhere}
     .cloud-state-banner[data-kind="success"]{border-color:#356b51;background:#14251d;color:#bde7cd}
     .cloud-state-banner[data-kind="error"]{border-color:#754040;background:#2b1919;color:#ffc7c0}
     .cloud-state-banner[hidden]{display:none!important}
     body.sf-role-student #page-games [data-edit-game],body.sf-role-student #page-games [data-del-game]{display:none!important}
     .dashboard-personal-attendance{display:grid;gap:8px;margin-top:14px}
-    .personal-attendance-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;background:#17110b;border:1px solid #34302a;border-radius:10px}
+    .personal-attendance-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;background:#111111;border:1px solid #333333;border-radius:10px}
     .personal-attendance-row span{display:grid;gap:3px;min-width:0}
     .personal-attendance-row b{font-size:12px;overflow-wrap:anywhere}
-    .personal-attendance-row small{color:#b8a48d;font-size:10px}
-    .personal-attendance-row strong{font-size:11px;color:#ff8a4c;white-space:nowrap}
+    .personal-attendance-row small{color:#b8b8b8;font-size:10px}
+    .personal-attendance-row strong{font-size:11px;color:#ff6b6b;white-space:nowrap}
     .personal-attendance-row strong[data-status="absent"]{color:#efa1a1}
   `;
   document.head.append(style);
