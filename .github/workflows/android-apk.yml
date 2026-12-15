@@ -361,15 +361,15 @@ jobs:
           npx cap sync android
 
       # Ícone/splash gerados da logo oficial, com fundo no preto da logo
-      # #090806 (nova paleta fixa: preto, laranja #e05314 e creme/branco).
+      # #000000 (nova paleta fixa: preto, vermelho #da030a e branco).
       - name: Gerar ícones Android do Santa Força
         run: |
           set -euo pipefail
           npx capacitor-assets generate --android \
-            --iconBackgroundColor '#090806' \
-            --iconBackgroundColorDark '#090806' \
-            --splashBackgroundColor '#090806' \
-            --splashBackgroundColorDark '#090806'
+            --iconBackgroundColor '#000000' \
+            --iconBackgroundColorDark '#000000' \
+            --splashBackgroundColor '#000000' \
+            --splashBackgroundColorDark '#000000'
 
       # Sem isto o Android ficava sempre em versionCode 1 / versionName 1.0
       # e o celular recusava instalar o APK novo por cima do antigo.
