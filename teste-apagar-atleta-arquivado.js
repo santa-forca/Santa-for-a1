@@ -79,9 +79,10 @@ function resetServer() {
   banner.textContent = ''; banner.dataset = {}; banner.hidden = true;
 }
 global.SF_DATA = {
-  async list(tableName) {
+  async list(tableName, options = {}) {
     assert.strictEqual(tableName, 'athletes');
-    return table.map(r => ({ ...r }));
+    const rows = options.filters?.id ? table.filter(r => r.id === options.filters.id) : table;
+    return rows.map(r => ({ ...r }));
   },
   async remove(tableName, id) {
     removeCalls.push([tableName, id]);

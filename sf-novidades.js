@@ -24,6 +24,12 @@
  *    desmontada (cleanup devolvido por montar(), se houver), o
  *    conteúdo é limpo e a grade é refeita para o novo papel. Nada da
  *    conta anterior fica na tela.
+ *  - Sair da função por qualquer caminho (barra inferior/lateral,
+ *    sininho, voltar do Android/histórico, troca de conta, navegação
+ *    programática) desmonta a função aberta — é isso que desliga a
+ *    câmera da Presença QR. Voltar pelo histórico para a função
+ *    remonta a tela (sem religar a câmera sozinha) e voltar para o
+ *    hub repõe a grade: nunca tela vazia.
  *  - Módulo ausente não quebra nada: a grade mostra só os registrados;
  *    sem nenhum, mostra estado vazio honesto (sem botão decorativo).
  *  - Selos de desafios no perfil: lê window.SF_DESAFIOS_SELOS (array de
@@ -427,6 +433,45 @@
     irPara('novidades');
   }
 
+  /* Troca de página feita por fora deste hub (barra inferior/lateral,
+   * sininho, voltar do Android via histórico, showPage programático,
+   * entrada/saída de conta): se a página ativa deixou de ser a função
+   * aberta, desmonta na hora — o cleanup para a câmera da Presença QR
+   * e limpa o conteúdo, em vez de deixar a função viva escondida.
+   * Se o histórico trouxe de volta uma função já desmontada, remonta
+   * (a câmera NÃO religa sozinha: montar só desenha a tela); se a
+   * função não é do acesso atual, mostra aviso honesto com o botão
+   * voltar do cabeçalho. Hub com a grade vazia é refeito. */
+  function restaurarDetalhe(page) {
+    const modulo = modulosValidos().find((m) => paginaId(m.id) === page.id);
+    if (modulo && podeVer(modulo)) { abrir(modulo.id); return; }
+    const conteudo = page.querySelector('.sf-novidade-conteudo');
+    if (conteudo) {
+      conteudo.innerHTML = '<div class="sf-novidades-vazio">'
+        + (user() || isDemo()
+          ? 'Esta novidade não está disponível para o seu acesso. '
+            + 'Volte para Novidades para ver as funções do seu acesso.'
+          : 'Entre com sua conta para ver as novidades do Santa Força.')
+        + '</div>';
+    }
+  }
+  function aoTrocarPagina() {
+    sincronizarConta(); // troca de conta sem evento também desmonta
+    const ativa = document.querySelector('.page.active');
+    const ativaId = ativa ? ativa.id : '';
+    if (aberto && ativaId !== paginaId(aberto.id)) desmontarAberto();
+    if (!ativa) return;
+    if (ativaId === 'page-novidades') {
+      const hub = $('sfNovidadesHub');
+      if (!hub || !String(hub.innerHTML || '').trim()) render();
+      return;
+    }
+    if (/^page-novidade-/.test(ativaId)
+      && (!aberto || paginaId(aberto.id) !== ativaId)) {
+      restaurarDetalhe(ativa);
+    }
+  }
+
   /* ---------- selos de desafios no perfil ---------- */
   function selosNormalizados() {
     const bruto = window.SF_DESAFIOS_SELOS;
@@ -559,9 +604,20 @@
   window.addEventListener('load', render);
 
   // Central esportiva redesenhada por outro módulo: reinsere a entrada.
+  // Troca da página ativa (classe "active" numa .page), venha de onde
+  // vier: desmonta a função que ficou para trás / restaura a que o
+  // histórico trouxe de volta (ver aoTrocarPagina).
   if (typeof MutationObserver === 'function' && mainEl()) {
-    const observer = new MutationObserver(() => injectSportsHub());
-    observer.observe(mainEl(), { subtree: true, childList: true });
+    const observer = new MutationObserver((mutations) => {
+      if (mutations.some((m) => m.type === 'childList')) injectSportsHub();
+      if (mutations.some((m) => m.type === 'attributes'
+        && m.target && m.target.classList
+        && m.target.classList.contains('page'))) aoTrocarPagina();
+    });
+    observer.observe(mainEl(), {
+      subtree: true, childList: true,
+      attributes: true, attributeFilter: ['class']
+    });
   }
 
   window.SF_NOVIDADES_HUB = Object.freeze({

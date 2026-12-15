@@ -1,0 +1,1 @@
+const fs=require('fs');const assert=require('assert');for(const f of ['index.html','demo.html']){const s=fs.readFileSync(f,'utf8');assert(!s.includes('sf-chat.js'),f+' carrega chat');assert(!/chatFab|navChat/.test(s),f+' tem botão chat')}const w=fs.readFileSync('.github/workflows/android-apk.yml','utf8');assert(w.includes("'sf-chat.js'"));console.log('sem chat: OK');

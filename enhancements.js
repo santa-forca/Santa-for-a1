@@ -13,8 +13,12 @@
  // O sininho recebe TUDO (comunicados, lembretes, treinos e jogos) e o
  // badge conta só NÃO lidos. Comunicado lido grava em notice_reads (conta);
  // lembrete/treino/jogo lido fica neste aparelho (não há tabela p/ eles).
- // 1º login (conta sem nenhum notice_reads): comunicado antigo entra como
- // lido (baseline), senão o sininho nasce cheio de aviso antigo. Lembrete
+ // 1º login: só comunicado publicado ANTES da criação da conta entra
+ // como lido (baseline), senão o sininho nasce cheio de aviso antigo.
+ // notice_reads vazio NÃO prova conta nova (conta antiga que nunca leu,
+ // aparelho novo, falha de rede): sem a data de criação da conta, nada
+ // é marcado lido em massa — tenta de novo (limitado) e, se não der,
+ // libera a contagem sem apagar não lido nenhum. Lembrete
  // ainda válido (<24h) e treino/jogo de hoje/futuro NÃO entram no baseline:
  // são aviso vigente e contam no sininho até a pessoa abrir. Trocar de
  // aparelho não ressuscita: notice_reads semeia o "visto" local via evento
@@ -24,19 +28,28 @@
  const dismissedNotifications=new Set(); // avisos ocultados ("Limpar avisos")
  const readNoticeIds=new Set();
  let noticeReadsLoaded=false,noticeReadsFailed=false,accountNoticeReadCount=null;
- let notifUserKey='',notifPrints={},notifBaseline={notices:false,events:false,reminders:false};
+ let accountCreatedAtMs=null,noticeBaselineRetryTimer=null,noticeBaselineRetries=0,noticesCountReleased=false;
+ const NOTICE_BASELINE_RETRY_MS=[5000,15000,45000,120000]; // teto: sem loop
+ let notifUserKey='',notifDemoState=false,notifPrints={},notifBaseline={notices:false,events:false,reminders:false};
  let noticesAuthoritative=false,eventsAuthoritative=false,remindersAuthoritative=false;
  let noticeReadsWriteChain=Promise.resolve(),loadNoticeReadsPromise=null,loadNoticeReadsFor='';
  window.SF_NOTICE_READS_READY=false;
  const isUuidValue=v=>/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(v||''));
  const isRealUser=()=>!!(window.SF_AUTH_USER&&!window.SF_AUTH_USER.demo);
- const notifStorageKey=prefix=>window.SF_AUTH_USER?.id?prefix+window.SF_AUTH_USER.id:null;
+ // Chave sempre do DONO do estado em memoria (notifUserKey, capturado
+ // no loadLocalNotifState): troca de conta no meio de um caminho
+ // assincrono nunca grava visto/ocultado/impressao na conta nova.
+ const notifStorageKey=prefix=>{const owner=notifUserKey||window.SF_AUTH_USER?.id;return owner?prefix+owner:null};
  const reminderReadKey=()=>notifStorageKey('sf-reminders-read:');
  const loadReminderReads=()=>{const k=reminderReadKey();if(k)read(k,[]).forEach(id=>readNoticeIds.add(String(id)))};
-  const saveReminderReads=()=>{const k=reminderReadKey();if(k&&isRealUser())write(k,[...readNoticeIds].filter(id=>/^(reminder|training|game):/.test(id)).slice(-2000))};
-  const saveDismissed=()=>{const k=notifStorageKey('sf-notif-dismissed:');if(k&&isRealUser())write(k,[...dismissedNotifications].slice(-2000))};
- const savePrints=()=>{const k=notifStorageKey('sf-notif-prints:');if(k&&isRealUser())write(k,notifPrints)};
- const saveBaseline=()=>{const k=notifStorageKey('sf-notif-baseline:');if(k&&isRealUser())write(k,notifBaseline)};
+ const canSaveNotifState=()=>!!notifUserKey&&!notifDemoState;
+  const saveReminderReads=()=>{const k=reminderReadKey();if(k&&canSaveNotifState())write(k,[...readNoticeIds].filter(id=>/^(reminder|training|game):/.test(id)).slice(-2000))};
+  const saveDismissed=()=>{const k=notifStorageKey('sf-notif-dismissed:');if(k&&canSaveNotifState())write(k,[...dismissedNotifications].slice(-2000))};
+ const savePrints=()=>{const k=notifStorageKey('sf-notif-prints:');if(k&&canSaveNotifState())write(k,notifPrints)};
+ const saveBaseline=()=>{const k=notifStorageKey('sf-notif-baseline:');if(k&&canSaveNotifState())write(k,notifBaseline)};
+ // Data ISO (2026-12-15 ou 2026-12-15T...) nunca vai crua para a tela:
+ // vira dd/mm/aaaa. Texto já legível (dd/mm/aaaa) passa como está.
+ const fmtDataBR=v=>{const s=String(v??'').trim();const m=s.match(/^(\d{4})-(\d{2})-(\d{2})$/);if(m)return `${m[3]}/${m[2]}/${m[1]}`;if(/^\d{4}-\d{2}-\d{2}T/.test(s)){const d=new Date(s);if(!Number.isNaN(d.getTime()))return d.toLocaleDateString('pt-BR',{timeZone:'America/Fortaleza'})}return s};
  const withTimeout=(promise,ms=20000)=>Promise.race([Promise.resolve(promise),new Promise((_,rej)=>setTimeout(()=>{const e=new Error('tempo esgotado aguardando o servidor');e.code='SF_TIMEOUT';rej(e)},ms))]);
  const noticeDeleteQueueKey=uid=>'sf-notice-read-deletes:'+uid;
  const readNoticeDeleteQueue=uid=>{const v=read(noticeDeleteQueueKey(uid),[]);return Array.isArray(v)?v.filter(isUuidValue):[]};
@@ -44,8 +57,12 @@
  function loadLocalNotifState(){
   const u=window.SF_AUTH_USER;const key=u?.id?String(u.id):'';
   if(key===notifUserKey)return;
-  notifUserKey=key;readNoticeIds.clear();dismissedNotifications.clear();notifPrints={};
+  notifUserKey=key;notifDemoState=!!u?.demo;readNoticeIds.clear();dismissedNotifications.clear();notifPrints={};
   noticeReadsLoaded=false;noticeReadsFailed=false;accountNoticeReadCount=null;
+  accountCreatedAtMs=null;noticeBaselineRetries=0;noticesCountReleased=false;
+  clearTimeout(noticeBaselineRetryTimer);noticeBaselineRetryTimer=null;
+  const createdHint=Date.parse(u?.createdAt||u?.created_at||'');
+  if(Number.isFinite(createdHint))accountCreatedAtMs=createdHint;
   noticesAuthoritative=false;eventsAuthoritative=false;remindersAuthoritative=false;
   window.SF_NOTICE_READS_READY=false;
   if(!key){notifBaseline={notices:false,events:false,reminders:false};return}
@@ -63,14 +80,30 @@
  const noticeTime=n=>{const v=Date.parse(n?.publishedAt||'');return Number.isFinite(v)?v:0};
  const sortedNotices=list=>(Array.isArray(list)?list:[]).filter(n=>n&&typeof n==='object').slice().sort((a,b)=>noticeTime(b)-noticeTime(a));
  const serverNowMs=()=>{try{return window.SF_SERVER_NOW_MS?window.SF_SERVER_NOW_MS():Date.now()}catch{return Date.now()}};
+ // Fuso do projeto: "hoje" do sininho/calendário é o dia em
+ // America/Fortaleza, não o do aparelho (viagem/fuso errado não muda
+ // o dia do treino/jogo). Regra do sininho NÃO muda: treino/jogo de
+ // hoje ou futuro continua entrando; só o "hoje" é calculado certo.
+ const SF_TZ='America/Fortaleza';
+ let sfTzFmt=null;
+ const fortalezaParts=ms=>{const d=new Date(ms);try{sfTzFmt=sfTzFmt||new Intl.DateTimeFormat('en-US',{timeZone:SF_TZ,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});const out={};for(const part of sfTzFmt.formatToParts(d)){if(part.type!=='literal')out[part.type]=Number(part.value)}if([out.year,out.month,out.day].every(Number.isFinite))return out}catch{/* WebView sem o fuso: relógio do aparelho */}return{year:d.getFullYear(),month:d.getMonth()+1,day:d.getDate(),hour:d.getHours(),minute:d.getMinutes(),second:d.getSeconds()}};
+ const pad2=n=>String(n).padStart(2,'0');
+ const fortalezaTodayKey=()=>{const p=fortalezaParts(serverNowMs());return `${p.year}-${pad2(p.month)}-${pad2(p.day)}`};
+ // Janela do sininho p/ treino/jogo: hoje até +30 dias (Fortaleza).
+ // Evento mais longe continua no calendário e entra no sininho quando
+ // faltarem 30 dias — calendário do ano inteiro não infla o contador.
+ const BELL_EVENT_WINDOW_DAYS=30;
+ const fortalezaDateKeyPlus=days=>{const p=fortalezaParts(serverNowMs());const d=new Date(Date.UTC(p.year,p.month-1,p.day+days));return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth()+1)}-${pad2(d.getUTCDate())}`};
+ // Data/hora de parede em Fortaleza -> instante (ms); 30/02 vira NaN.
+ const fortalezaWallMs=(date,time)=>{const dm=/^(\d{4})-(\d{2})-(\d{2})$/.exec(String(date||'')),tm=/^(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(String(time||'09:00'));if(!dm||!tm)return NaN;const wall={year:+dm[1],month:+dm[2],day:+dm[3],hour:+tm[1],minute:+tm[2],second:+(tm[3]||0)};if(wall.hour>23||wall.minute>59||wall.second>59)return NaN;const wallUtc=Date.UTC(wall.year,wall.month-1,wall.day,wall.hour,wall.minute,wall.second);let guess=wallUtc;for(let i=0;i<3;i++){const p=fortalezaParts(guess);const seenUtc=Date.UTC(p.year,p.month-1,p.day,p.hour,p.minute,p.second);const next=wallUtc-(seenUtc-guess);if(next===guess)break;guess=next}const p=fortalezaParts(guess);return(p.year===wall.year&&p.month===wall.month&&p.day===wall.day&&p.hour===wall.hour&&p.minute===wall.minute&&p.second===wall.second)?guess:NaN};
  // Lembrete vencido (24h do envio, pelo relógio do servidor quando há
  // referência) não fica no sininho; sem createdAt, usa data/hora marcada.
- const reminderStillAlive=r=>{const now=serverNowMs(),sent=Date.parse(r?.createdAt||'');if(Number.isFinite(sent))return now-sent<24*60*60*1000;const when=Date.parse(`${r?.date||''}T${r?.time||'09:00'}:00`);return Number.isFinite(when)?(when-now<=24*60*60*1000&&now-when<24*60*60*1000):true};
+ const reminderStillAlive=r=>{const now=serverNowMs(),sent=Date.parse(r?.createdAt||'');if(Number.isFinite(sent))return now-sent<24*60*60*1000;const when=fortalezaWallMs(r?.date,r?.time||'09:00');return Number.isFinite(when)?(when-now<=24*60*60*1000&&now-when<24*60*60*1000):true};
  const reminderNotifications=()=>(Array.isArray(window.SF_REMINDERS)?window.SF_REMINDERS:[]).filter(reminderStillAlive).map(r=>({id:'reminder:'+r.id,title:r.title,body:r.body||[r.kind,r.date?r.date.split('-').reverse().join('/'):'' ,r.time].filter(Boolean).join(' · '),date:r.date?r.date.split('-').reverse().join('/'):'',publishedAt:r.createdAt||'',kindLabel:'Lembrete do ADM · some em 24h'}));
- const eventNotifications=()=>{const today=new Date(serverNowMs());const key=[today.getFullYear(),String(today.getMonth()+1).padStart(2,'0'),String(today.getDate()).padStart(2,'0')].join('-');
+ const eventNotifications=()=>{const key=fortalezaTodayKey(),limitKey=fortalezaDateKeyPlus(BELL_EVENT_WINDOW_DAYS);
   const fmt=d=>d?d.split('-').reverse().join('/') : '';
-  const trainings=(state.trainings||[]).filter(t=>t.date&&t.date>=key&&!t.archivedAt).map(t=>({id:'training:'+t.id,title:t.name||'Treinamento',body:[fmt(t.date),t.time,t.place].filter(Boolean).join(' · '),date:fmt(t.date),publishedAt:t.createdAt||'',kindLabel:'Calendário · Treino'}));
-  const games=(state.games||[]).filter(g=>g.date&&g.date>=key).map(g=>({id:'game:'+g.id,title:'Jogo: Santa Força × '+(g.opponent||'Adversário'),body:[fmt(g.date),g.time,g.place].filter(Boolean).join(' · '),date:fmt(g.date),publishedAt:g.createdAt||'',kindLabel:'Calendário · Jogo'}));
+  const trainings=(state.trainings||[]).filter(t=>t.date&&t.date>=key&&t.date<=limitKey&&!t.archivedAt).map(t=>({id:'training:'+t.id,title:t.name||'Treinamento',body:[fmt(t.date),t.time,t.place].filter(Boolean).join(' · '),date:fmt(t.date),publishedAt:t.createdAt||'',kindLabel:'Calendário · Treino'}));
+  const games=(state.games||[]).filter(g=>g.date&&g.date>=key&&g.date<=limitKey).map(g=>({id:'game:'+g.id,title:'Jogo: Santa Força × '+(g.opponent||'Adversário'),body:[fmt(g.date),g.time,g.place].filter(Boolean).join(' · '),date:fmt(g.date),publishedAt:g.createdAt||'',kindLabel:'Calendário · Jogo'}));
   return [...trainings,...games]};
  const noticeNotifications=()=>(state.notifications.length?state.notifications:state.notices);
  const allNotifications=()=>{const seen=new Set();return sortedNotices([...noticeNotifications(),...reminderNotifications(),...eventNotifications()]).filter(n=>{const k=noticeKey(n);if(seen.has(k))return false;seen.add(k);return true})};
@@ -79,7 +112,7 @@
  const categoryOf=id=>/^(training|game):/.test(String(id))?'events':/^reminder:/.test(String(id))?'reminders':'notices';
  // Enquanto o baseline de uma categoria não foi decidido (1ª carga), ela
  // não conta no badge: nada de sininho cheio antes de saber o que é novo.
- const categoryPending=cat=>isRealUser()&&!notifBaseline[cat];
+ const categoryPending=cat=>isRealUser()&&!notifBaseline[cat]&&!(cat==='notices'&&noticesCountReleased);
  // Sem conta (atrás da tela de login) o sininho é ZERO, aconteça o que
  // acontecer com listas antigas em memória: aviso de conta anterior
  // nunca conta para quem ainda não entrou. Demonstração conta normal.
@@ -101,9 +134,14 @@
   return enqueueNoticeReadsWrite(async()=>{
    const queued=readNoticeDeleteQueue(uid);
    if(!queued.length)return true;
+   // Conta trocou: delete sob a sessao nova afetaria 0 linhas sem erro
+   // e a fila seria limpa como se tivesse apagado. Mantem a fila do
+   // dono original ate ele voltar.
+   if(String(window.SF_AUTH_USER?.id||'')!==String(uid))return false;
    try{
     const client=await withTimeout(window.SF_AUTH.getClient(),10000);
     for(let i=0;i<queued.length;i+=200){
+     if(String(window.SF_AUTH_USER?.id||'')!==String(uid))return false;
      const{error}=await withTimeout(client.from('notice_reads').delete().eq('user_id',uid).in('notice_id',queued.slice(i,i+200)));
      if(error)throw error;
     }
@@ -135,13 +173,44 @@
   }
   return changed;
  }
+ // Baseline ambíguo (leitura falhou ou data de criação desconhecida):
+ // agenda nova tentativa com espera crescente e TETO. Esgotou: libera
+ // a contagem do jeito que está (não lido continua não lido; pode
+ // contar a mais até a leitura voltar) — nunca marca lido em massa
+ // sem certeza nem esconde o sininho para sempre atrás de um erro.
+ function scheduleNoticeBaselineRetry(){
+  if(noticeBaselineRetryTimer||notifBaseline.notices||noticesCountReleased)return;
+  if(noticeBaselineRetries>=NOTICE_BASELINE_RETRY_MS.length){
+   noticesCountReleased=true;
+   console.warn('Baseline de comunicados sem confirmação: contagem liberada sem marcar nada como lido.');
+   updateBadges();return;
+  }
+  const uid=String(window.SF_AUTH_USER?.id||'');
+  const delay=NOTICE_BASELINE_RETRY_MS[noticeBaselineRetries++];
+  noticeBaselineRetryTimer=setTimeout(()=>{
+   noticeBaselineRetryTimer=null;
+   if(String(window.SF_AUTH_USER?.id||'')!==uid||window.SF_AUTH_USER?.demo)return;
+   loadNoticeReads();
+  },delay);
+  noticeBaselineRetryTimer?.unref?.();
+ }
  function maybeBaselineAll(){
   if(!isRealUser())return;
   loadLocalNotifState();let seeded=false;
-  if(!notifBaseline.notices&&noticesAuthoritative&&(noticeReadsLoaded||noticeReadsFailed)){
-   notifBaseline.notices=true;saveBaseline();
-   // Conta que já leu algo na vida não é 1º login: não lidos de verdade ficam.
-   if(!(noticeReadsLoaded&&accountNoticeReadCount>0)){markNoticesRead(noticeNotifications(),{quiet:true});seeded=true}
+  if(!notifBaseline.notices&&noticesAuthoritative){
+   if(noticeReadsLoaded&&accountCreatedAtMs!=null){
+    // Certeza: só o que foi publicado antes de a conta existir é
+    // "antigo" p/ ela. Publicado depois (mesmo sem nenhum
+    // notice_reads) é não lido de verdade e fica. Sem publishedAt,
+    // idade desconhecida: também fica (nada de chute em massa).
+    notifBaseline.notices=true;saveBaseline();
+    clearTimeout(noticeBaselineRetryTimer);noticeBaselineRetryTimer=null;
+    const old=noticeNotifications().filter(n=>{const t=Date.parse(n?.publishedAt||'');return Number.isFinite(t)&&t<accountCreatedAtMs});
+    if(old.length){markNoticesRead(old,{quiet:true});seeded=true}
+   }else if(noticeReadsFailed||noticeReadsLoaded){
+    scheduleNoticeBaselineRetry(); // falhou ou falta a data da conta
+   }
+   // leitura ainda em voo: quem decide é o fim dela, sem retry extra
   }
   // Treino/jogo de hoje ou futuro e lembrete ainda válido são aviso
   // vigente: o baseline só libera a contagem, NÃO marca como lido.
@@ -157,7 +226,8 @@
  async function loadNoticeReads(){
   loadLocalNotifState();
   const u=window.SF_AUTH_USER;
-  if(!u||u.demo||!window.SF_AUTH?.getClient){window.SF_NOTICE_READS_READY=true;return}
+  if(!u||u.demo){window.SF_NOTICE_READS_READY=true;return}
+  if(!window.SF_AUTH?.getClient){noticesCountReleased=true;return} // sem como confirmar: conta sem apagar nada
   if(loadNoticeReadsPromise&&loadNoticeReadsFor===String(u.id))return loadNoticeReadsPromise;
   loadNoticeReadsFor=String(u.id);
   loadNoticeReadsPromise=(async()=>{
@@ -174,6 +244,18 @@
      if(!batch||batch.length<PAGE)break;
     }
     if(String(window.SF_AUTH_USER?.id||'')!==String(u.id))return; // trocou de conta no caminho
+    // Data de criação da conta (Auth) é o que separa conta nova de
+    // notice_reads vazio ambíguo. Só busca enquanto o baseline não
+    // foi decidido; falha aqui não derruba as lidas já carregadas —
+    // só adia o baseline (retry limitado), sem marcar nada.
+    if(!notifBaseline.notices&&accountCreatedAtMs==null&&typeof client.auth?.getUser==='function'){
+     try{
+      const{data:authData,error:authError}=await withTimeout(client.auth.getUser(),10000);
+      const created=Date.parse(authData?.user?.created_at||'');
+      if(!authError&&String(authData?.user?.id||'')===String(u.id)&&Number.isFinite(created))accountCreatedAtMs=created;
+     }catch(e){console.warn('Data de criação da conta indisponível; baseline adiado',e?.message||e)}
+    }
+    if(String(window.SF_AUTH_USER?.id||'')!==String(u.id))return;
     const pendingDeletes=new Set(readNoticeDeleteQueue(String(u.id)));
     data.forEach(r=>{if(!pendingDeletes.has(String(r.notice_id)))readNoticeIds.add(String(r.notice_id))});
     if(pendingDeletes.size)flushNoticeDeleteQueue(String(u.id));
@@ -182,7 +264,9 @@
    // Saiu/trocou de conta durante a leitura: o resultado é da conta
    // anterior e não pode religar baseline/contador atrás do login.
    if(String(window.SF_AUTH_USER?.id||'')!==String(u.id))return;
-   window.SF_NOTICE_READS_READY=true;
+   // READY só quando a leitura confirmou: falha não finge prontidão
+   // (o retry do baseline e a liberação honesta cuidam do resto).
+   window.SF_NOTICE_READS_READY=noticeReadsLoaded;
    reconcileNotifications();maybeBaselineAll();dispatchReadSeed();updateBadges();
    if(document.getElementById('page-notifications')?.classList.contains('active'))renderNotifications();
   })().finally(()=>{if(loadNoticeReadsFor===String(u.id)){loadNoticeReadsPromise=null;loadNoticeReadsFor=''}});
@@ -191,8 +275,12 @@
  // Retorna o que foi CONFIRMADO: {cloudNeeded,cloudConfirmed,failed}.
  // Quem promete "gravado na conta" tem que olhar cloudConfirmed.
  async function markNoticesRead(list,opts={}){
+  // Evento de outra conta (troca no meio): ids dela nao marcam na nova.
+  if(opts.ownerUid&&String(opts.ownerUid)!==String(window.SF_AUTH_USER?.id||''))
+   return{cloudNeeded:false,cloudConfirmed:false,failed:true};
   loadLocalNotifState();
   const u=window.SF_AUTH_USER;
+  const ownerUid=String(u?.id||'');
   const ids=(list||[]).map(n=>n?.id).filter(id=>id&&!readNoticeIds.has(String(id)));
   ids.forEach(id=>readNoticeIds.add(String(id)));
   if(ids.length){saveReminderReads();updateBadges()}
@@ -202,14 +290,19 @@
   if(!u||u.demo||!window.SF_AUTH?.getClient){result.failed=true;return result}
   await enqueueNoticeReadsWrite(async()=>{
    try{
+    // Troca de conta na fila/rede: nao grava notice_reads do dono
+    // original sob a sessao nova; o visto local dele ja esta salvo.
+    if(String(window.SF_AUTH_USER?.id||'')!==ownerUid)throw new Error('a conta mudou antes de gravar as lidas');
     const client=await withTimeout(window.SF_AUTH.getClient(),10000);
-    const rows=noticeIds.map(id=>({user_id:u.id,notice_id:id}));
-    for(let i=0;i<rows.length;i+=500){const{error}=await withTimeout(client.from('notice_reads').upsert(rows.slice(i,i+500),{onConflict:'user_id,notice_id'}));if(error)throw error}
+    const rows=noticeIds.map(id=>({user_id:ownerUid,notice_id:id}));
+    for(let i=0;i<rows.length;i+=500){
+     if(String(window.SF_AUTH_USER?.id||'')!==ownerUid)throw new Error('a conta mudou antes de gravar as lidas');
+     const{error}=await withTimeout(client.from('notice_reads').upsert(rows.slice(i,i+500),{onConflict:'user_id,notice_id'}));if(error)throw error}
     result.cloudConfirmed=true;
-    if(accountNoticeReadCount!=null)accountNoticeReadCount+=noticeIds.length;
+    if(accountNoticeReadCount!=null&&String(window.SF_AUTH_USER?.id||'')===ownerUid)accountNoticeReadCount+=noticeIds.length;
    }catch(e){
     result.failed=true;console.warn('Não foi possível gravar lidas na conta',e?.message||e);
-    if(!opts.quiet&&typeof toast==='function')toast('Não consegui gravar os avisos como lidos na sua conta. Neste aparelho eles estão lidos; em outro, podem voltar como não lidos.');
+    if(!opts.quiet&&typeof toast==='function'&&String(window.SF_AUTH_USER?.id||'')===ownerUid)toast('Não consegui gravar os avisos como lidos na sua conta. Neste aparelho eles estão lidos; em outro, podem voltar como não lidos.');
    }
   });
   return result;
@@ -225,10 +318,13 @@
  }
  window.addEventListener('sf:app-auth-ready',()=>{loadLocalNotifState();loadNoticeReads();subscribeNoticeReads()});
  window.addEventListener('sf:authenticated',()=>{loadLocalNotifState();loadNoticeReads();subscribeNoticeReads()});
+ window.addEventListener('online',()=>{if(noticeBaselineRetryTimer&&isRealUser()){clearTimeout(noticeBaselineRetryTimer);noticeBaselineRetryTimer=null;loadNoticeReads()}});
  window.addEventListener('sf:signed-out',()=>{
   if(noticeReadsStop){try{noticeReadsStop()}catch(e){}noticeReadsStop=null}noticeReadsSubscribedFor='';clearTimeout(noticeReadsTimer);
   notifUserKey='';readNoticeIds.clear();dismissedNotifications.clear();notifPrints={};
   noticeReadsLoaded=false;noticeReadsFailed=false;accountNoticeReadCount=null;
+  accountCreatedAtMs=null;noticeBaselineRetries=0;noticesCountReleased=false;
+  clearTimeout(noticeBaselineRetryTimer);noticeBaselineRetryTimer=null;
   notifBaseline={notices:false,events:false,reminders:false};
   noticesAuthoritative=eventsAuthoritative=remindersAuthoritative=false;
   window.SF_NOTICE_READS_READY=false;
@@ -247,7 +343,9 @@
   renderCalendar();renderGames();renderNotices();renderNotifications();updateBadges();
  });
  // sf-avisos-ui.js marcou visto (abriu sininho/mural/calendário): grava aqui.
- window.addEventListener('sf:avisos-read',e=>{const ids=e?.detail?.ids||[];if(ids.length)markNoticesRead(ids.map(id=>({id})))});
+ window.addEventListener('sf:avisos-read',e=>{const ids=e?.detail?.ids||[];if(ids.length)markNoticesRead(ids.map(id=>({id})),{ownerUid:e?.detail?.ownerUid||''})});
+ window.addEventListener('offline',()=>{if(!isRealUser())return;if(document.getElementById('page-notifications')?.classList.contains('active'))renderNotifications();updateBadges()});
+ window.addEventListener('online',()=>{if(!isRealUser())return;if(document.getElementById('page-notifications')?.classList.contains('active'))renderNotifications();updateBadges()});
  window.addEventListener('sf:reminders-updated',()=>{
   // Republicação deslogado (timer dos módulos relendo cache local,
   // restauração de snapshot da demonstração etc.) não ressuscita
@@ -285,30 +383,37 @@
  addPage('calendar',`<div class="page-heading calendar-page-heading"><div><p class="eyebrow">AGENDA DO SANTA FORÇA</p><h1>Calendário</h1><p class="muted">Treinamentos, jogos e atividades do projeto.</p></div><button type="button" class="secondary-btn" data-go="trainings">＋ Treino</button></div>
  <section class="calendar-panel"><div class="calendar-month-toolbar"><button type="button" id="calendarPrev" aria-label="Mês anterior">‹</button><h2 id="calendarMonthLabel">Mês de 2026</h2><button type="button" id="calendarNext" aria-label="Próximo mês">›</button></div><div class="calendar-weekdays"><span>Dom</span><span>Seg</span><span>Ter</span><span>Qua</span><span>Qui</span><span>Sex</span><span>Sáb</span></div><div id="calendarGrid" class="calendar-grid"></div><div class="calendar-legend"><span></span> Dia com atividade</div></section>
  <section class="calendar-events-panel"><div class="section-title-row"><div><span class="eyebrow">PROGRAMAÇÃO</span><h2 id="calendarSelectedLabel">Atividades</h2></div></div><div id="calendarList" class="cards-list"></div></section>`);
- addPage('games',`<div class="page-heading"><div><p class="eyebrow">QUADRA E COMPETIÇÕES</p><h1>Jogos e competições</h1><p class="muted">Organize partidas, resultados e convocações.</p></div><button class="primary-btn" id="addGame">＋ Novo jogo</button></div><div id="gameList" class="cards-list"></div><dialog id="gameDialog"><form id="gameForm"><div class="dialog-head"><h2>Novo jogo</h2><button type="button" class="close-btn" data-game-close aria-label="Fechar">×</button></div><label>Adversário / competição<input id="gameOpponent" required maxlength="80"></label><div class="form-row"><label>Data<input id="gameDate" type="date" required></label><label>Horário<input id="gameTime" type="time"></label></div><label>Local<input id="gamePlace" maxlength="100"></label><div class="form-row"><label>Pontos Santa Força<input id="gameUs" type="number" min="0" max="300"></label><label>Pontos adversário<input id="gameThem" type="number" min="0" max="300"></label></div><label>Convocados<input id="gameRoster" placeholder="Nomes separados por vírgula"></label><div class="dialog-actions"><button type="button" class="secondary-btn" data-game-close>Cancelar</button><button class="primary-btn">Salvar jogo</button></div></form></dialog>`);
+ addPage('games',`<div class="page-heading"><div><p class="eyebrow">QUADRA E COMPETIÇÕES</p><h1>Jogos e competições</h1><p class="muted">Organize partidas, resultados e convocações.</p></div><button class="primary-btn" id="addGame">＋ Novo jogo</button></div><div id="gameList" class="cards-list"></div><dialog id="gameDialog"><form id="gameForm"><div class="dialog-head"><h2>Novo jogo</h2><button type="button" class="close-btn" data-game-close aria-label="Fechar">×</button></div><label>Adversário / competição<input id="gameOpponent" required maxlength="80"></label><div class="form-row"><label>Data<input id="gameDate" type="date" required></label><label>Horário<input id="gameTime" type="time"></label></div><label>Local<input id="gamePlace" maxlength="100"></label><div class="form-row"><label>Pontos Santa Força<input id="gameUs" type="number" min="0" max="300"></label><label>Pontos adversário<input id="gameThem" type="number" min="0" max="300"></label></div><label>Convocados<input id="gameRoster" maxlength="500" placeholder="Nomes separados por vírgula"></label><div class="dialog-actions"><button type="button" class="secondary-btn" data-game-close>Cancelar</button><button class="primary-btn">Salvar jogo</button></div></form></dialog>`);
  addPage('notices',`<div class="page-heading"><div><p class="eyebrow">MURAL DO PROJETO</p><h1>Comunicados</h1><p class="muted">Avisos e informações importantes.</p></div><button class="primary-btn" id="addNotice">＋ Publicar aviso</button></div><div id="noticeList" class="cards-list"></div><dialog id="noticeDialog"><form id="noticeForm"><div class="dialog-head"><h2>Novo comunicado</h2><button type="button" class="close-btn" data-notice-close aria-label="Fechar">×</button></div><label>Título<input id="noticeTitle" required maxlength="90"></label><label>Mensagem<textarea id="noticeBody" rows="4" required maxlength="800"></textarea></label><div class="dialog-actions"><button type="button" class="secondary-btn" data-notice-close>Cancelar</button><button class="primary-btn">Publicar</button></div></form></dialog>`);
 
  addPage('notifications',`<div class="page-heading"><div><p class="eyebrow">CENTRAL DE AVISOS</p><h1>Notificações</h1><p class="muted">Novidades, lembretes e comunicados.</p></div><button class="secondary-btn" id="clearNotifications">Limpar avisos</button></div><div id="notificationList" class="cards-list"></div>`);
  const style=document.createElement('style');style.textContent=`.pill-tag{font-size:calc(12.5px * var(--user-font-scale,1));color:#ff6b6b;border:1px solid #da030a;border-radius:30px;padding:6px 10px}.profile-panel{max-width:650px}.profile-avatar-wrap{width:112px;height:112px;border-radius:50%;border:2px solid #da030a;background:#111111;display:grid;place-items:center;margin:0 auto 20px;overflow:visible;color:#ff6b6b;font:600 42px Oswald;position:relative}.profile-avatar-wrap img{width:100%;height:100%;object-fit:cover;display:none}.profile-avatar-wrap img.visible{display:block}.profile-avatar-wrap img.visible+#profileInitial{display:none}.notice-card{background:var(--surface);border:1px solid var(--line);border-left:3px solid #da030a;border-radius:13px;padding:16px}.notice-card h3{margin:0 0 7px;font:600 19px Oswald}.notice-card p{color:#c9c9c9;line-height:1.55;margin:0}.notice-card small{display:block;color:var(--muted);margin-top:10px}.bottom-nav{overflow-x:auto;justify-content:flex-start;gap:5px}.bottom-nav button{flex:0 0 68px}.bottom-nav button small{white-space:nowrap}.profile-hero{display:flex;align-items:center;gap:22px;padding:8px 0 22px;border-bottom:1px solid var(--line);margin-bottom:22px}.profile-hero-copy h2{font:600 26px Oswald;margin:5px 0}.profile-hero-copy .muted{margin:0 0 12px}.profile-form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.profile-bio-field{grid-column:1/-1}.profile-actions{display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap;margin-top:18px}.profile-access-note{display:flex;align-items:center;gap:14px;margin-top:16px}.profile-access-note p{margin:5px 0 0;font-size:12px;line-height:1.5}.profile-access-note .role-icon{flex:0 0 42px}.profile-panel{max-width:820px}.profile-avatar-wrap{flex:0 0 112px}.profile-avatar-wrap img{display:none}.profile-avatar-wrap img.visible{display:block}.profile-avatar-wrap img.visible+#profileInitial{display:none}.page.active{animation:pageFade .16s ease-out}@keyframes pageFade{from{opacity:.65;transform:translateY(3px)}to{opacity:1;transform:none}}@media(max-width:560px){.profile-hero{align-items:flex-start;gap:14px}.profile-avatar-wrap{width:84px;height:84px;flex-basis:84px;font-size:32px}.profile-form-grid{grid-template-columns:1fr}.profile-bio-field{grid-column:auto}.profile-actions>*{flex:1 1 100%}.profile-access-note{align-items:flex-start}}@media(prefers-reduced-motion:reduce){.page.active{animation:none}}.sf-nav-badge{margin-left:auto;min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:#da030a;color:#fff;font:700 10px/18px 'DM Sans',sans-serif;font-style:normal;text-align:center}.bottom-nav button{position:relative}.bottom-nav .sf-nav-badge{position:absolute;top:4px;right:6px;margin:0}.notice-card{background:#000000;border-color:#3d3d3d;border-left-color:#da030a;color:#ffffff}.pill-tag{background:#111111}.sf-confirm-dialog{background:#000000;color:#ffffff;border:1px solid #da030a;border-radius:16px;padding:20px;max-width:min(92vw,380px)}.sf-confirm-dialog::backdrop{background:rgba(0,0,0,.72)}.sf-confirm-dialog p{margin:0 0 16px;line-height:1.55}.sf-confirm-dialog textarea{width:100%;background:#111111;color:#ffffff;border:1px solid #3d3d3d;border-radius:10px;padding:10px;margin-bottom:14px}`;document.head.append(style);
  const oldShow=window.showPage; // showPage is a global function declaration in the base prototype
  pages.forEach(([id])=>document.querySelectorAll(`[data-page="${id}"]`).forEach(b=>b.addEventListener('click',()=>{showPage(id);if(id==='calendar'){renderCalendar();markNoticesRead(eventNotifications())}if(id==='games')renderGames();if(id==='notices')renderNotices();if(id==='notifications')renderNotifications();if(id==='profile')loadProfile()})));
- const localDateKey=(date=new Date())=>[date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');let calendarCursor=new Date();calendarCursor.setDate(1);let selectedCalendarDate=localDateKey();
+ const cursorKey=()=>`${calendarCursor.getUTCFullYear()}-${pad2(calendarCursor.getUTCMonth()+1)}-01`;const _todayParts=fortalezaParts(serverNowMs());let calendarCursor=new Date(Date.UTC(_todayParts.year,_todayParts.month-1,1,12));let selectedCalendarDate=fortalezaTodayKey();
  function renderCalendar(){ // renderiza apenas o que setCloudData entregou
-   const y=calendarCursor.getFullYear(),m=calendarCursor.getMonth();const label=new Intl.DateTimeFormat('pt-BR',{month:'long',year:'numeric'}).format(calendarCursor);$('calendarMonthLabel').textContent=label.charAt(0).toUpperCase()+label.slice(1);
-   const days=['Dom','Seg','Ter','Qua','Qui','Sex','Sáb'];const first=new Date(y,m,1).getDay(),total=new Date(y,m+1,0).getDate();const byDate=new Set([...state.trainings.filter(t=>!t.archivedAt),...state.games].map(t=>t.date).filter(Boolean));let html='';
+   const y=calendarCursor.getUTCFullYear(),m=calendarCursor.getUTCMonth();const label=new Intl.DateTimeFormat('pt-BR',{month:'long',year:'numeric',timeZone:'UTC'}).format(calendarCursor);$('calendarMonthLabel').textContent=label.charAt(0).toUpperCase()+label.slice(1);
+   const days=['Dom','Seg','Ter','Qua','Qui','Sex','Sáb'];const first=new Date(Date.UTC(y,m,1)).getUTCDay(),total=new Date(Date.UTC(y,m+1,0)).getUTCDate();const byDate=new Set([...state.trainings.filter(t=>!t.archivedAt),...state.games].map(t=>t.date).filter(Boolean));let html='';
    for(let i=0;i<first;i++)html+='<span class="calendar-day calendar-day-empty" aria-hidden="true"></span>';
-   for(let day=1;day<=total;day++){const key=y+'-'+String(m+1).padStart(2,'0')+'-'+String(day).padStart(2,'0');const classes=['calendar-day'];if(key===selectedCalendarDate)classes.push('selected');if(key===localDateKey())classes.push('today');if(byDate.has(key))classes.push('has-event');html+=`<button type="button" class="${classes.join(' ')}" data-calendar-date="${key}" aria-label="${day} de ${m+1} de ${y}">${day}${byDate.has(key)?'<i></i>':''}</button>`}
+   for(let day=1;day<=total;day++){const key=y+'-'+String(m+1).padStart(2,'0')+'-'+String(day).padStart(2,'0');const classes=['calendar-day'];if(key===selectedCalendarDate)classes.push('selected');if(key===fortalezaTodayKey())classes.push('today');if(byDate.has(key))classes.push('has-event');html+=`<button type="button" class="${classes.join(' ')}" data-calendar-date="${key}" aria-label="${day} de ${m+1} de ${y}">${day}${byDate.has(key)?'<i></i>':''}</button>`}
    $('calendarGrid').innerHTML=html;$('calendarGrid').querySelectorAll('[data-calendar-date]').forEach(b=>b.addEventListener('click',()=>{selectedCalendarDate=b.dataset.calendarDate;renderCalendar()}));
    const events=[...state.trainings.filter(t=>!t.archivedAt).map(x=>({date:x.date,time:x.time||'',title:x.name||'Treinamento',place:x.place||'',kind:'Treino'})),...state.games.map(g=>({date:g.date,time:g.time||'',title:'Santa Força × '+(g.opponent||'Adversário'),place:g.place||'',kind:'Jogo'}))].filter(e=>e.date);
    const selected=events.filter(e=>e.date===selectedCalendarDate).sort((a,b)=>a.time.localeCompare(b.time));
-   const selectedLabel=new Date(selectedCalendarDate+'T12:00:00').toLocaleDateString('pt-BR',{day:'2-digit',month:'long',year:'numeric'});$('calendarSelectedLabel').textContent='Atividades · '+selectedLabel;
+   const selectedLabel=new Date(selectedCalendarDate+'T12:00:00Z').toLocaleDateString('pt-BR',{day:'2-digit',month:'long',year:'numeric',timeZone:SF_TZ});$('calendarSelectedLabel').textContent='Atividades · '+selectedLabel;
    $('calendarList').innerHTML=selected.length?selected.map(e=>`<article class="calendar-event-card"><div class="calendar-event-icon" aria-hidden="true">◉</div><div class="card-main"><strong>${esc(e.title)}</strong><small>${esc(e.time||'Horário a definir')} · ${esc(e.place||'Local a definir')}</small></div><span class="pill-tag">${esc(e.kind)}</span></article>`).join(''):(window.SF_AUTH_USER?.demo?'<div class="empty-state">Nenhuma atividade de exemplo para este dia.</div>':cloudDataReady?'<div class="empty-state">Nenhuma atividade cadastrada para este dia.</div>':'<div class="empty-state">Carregando agenda compartilhada…</div>');
  }
- $('calendarPrev').addEventListener('click',()=>{calendarCursor.setMonth(calendarCursor.getMonth()-1);selectedCalendarDate=localDateKey(calendarCursor);renderCalendar()});$('calendarNext').addEventListener('click',()=>{calendarCursor.setMonth(calendarCursor.getMonth()+1);selectedCalendarDate=localDateKey(calendarCursor);renderCalendar()});
- function renderGames(){const box=$('gameList');if(!box)return;const demoGames=!!window.SF_AUTH_USER?.demo;box.innerHTML=!cloudDataReady&&!state.games.length?'<div class="empty-state">Carregando jogos…</div>':state.games.length?state.games.slice().sort((a,b)=>(a.date||'').localeCompare(b.date||'')).map(g=>`<article class="notice-card"><div class="panel-head"><h3>Santa Força × ${esc(g.opponent)}</h3>${demoGames?'':`<div class="card-actions"><button class="icon-btn" type="button" data-edit-game="${esc(g.id)}" aria-label="Editar jogo">✎</button><button class="icon-btn danger" type="button" data-del-game="${esc(g.id)}" aria-label="Excluir jogo">×</button></div>`}</div><p>${esc(g.date)} ${esc(g.time||'')} · ${esc(g.place||'Local a definir')}</p><p><b>Placar:</b> ${esc(g.us??'—')} × ${esc(g.them??'—')}</p><small>Convocados: ${esc(g.roster||'A definir')}</small></article>`).join(''):(demoGames?'<div class="empty-state">Nenhum jogo de exemplo nesta demonstração.</div>':'<div class="empty-state">Nenhum jogo cadastrado. Adicione uma partida ou competição.</div>');box.querySelectorAll('[data-edit-game]').forEach(b=>b.onclick=()=>openGame(state.games.find(x=>x.id===b.dataset.editGame)));box.querySelectorAll('[data-del-game]').forEach(b=>b.onclick=async()=>{if(await askConfirm('Excluir este jogo?'))toast('A exclusão precisa da conexão com a nuvem e não foi feita neste aparelho.')})}
+ $('calendarPrev').addEventListener('click',()=>{calendarCursor.setUTCMonth(calendarCursor.getUTCMonth()-1);selectedCalendarDate=cursorKey();renderCalendar()});$('calendarNext').addEventListener('click',()=>{calendarCursor.setUTCMonth(calendarCursor.getUTCMonth()+1);selectedCalendarDate=cursorKey();renderCalendar()});
+ // Virada do dia com o app aberto (fuso de Fortaleza): treino/jogo de
+ // ontem sai do sininho, o de hoje/futuro segue a regra atual, e o
+ // calendário acompanha se estava mostrando "hoje"/o mês corrente.
+ let lastFortalezaDay=fortalezaTodayKey();
+ function checkDayRollover(){const key=fortalezaTodayKey();if(key===lastFortalezaDay)return;const prev=lastFortalezaDay;lastFortalezaDay=key;if(selectedCalendarDate===prev)selectedCalendarDate=key;const[py,pm]=prev.split('-').map(Number);if(calendarCursor.getUTCFullYear()===py&&calendarCursor.getUTCMonth()===pm-1){const[y,m]=key.split('-').map(Number);calendarCursor=new Date(Date.UTC(y,m-1,1,12))}reconcileNotifications();updateBadges();try{window.SF_APP_REFRESH?.()}catch{}try{window.sfUIv2?.refresh?.()}catch{}window.dispatchEvent(new CustomEvent('sf:day-rollover',{detail:{day:key}}));if(document.getElementById('page-notifications')?.classList.contains('active'))renderNotifications();if(document.getElementById('page-calendar')?.classList.contains('active'))renderCalendar();if(document.getElementById('page-games')?.classList.contains('active'))renderGames();if(document.getElementById('page-notices')?.classList.contains('active'))renderNotices()}
+ setInterval(checkDayRollover,60000)?.unref?.();
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkDayRollover()});
+ function renderGames(){const box=$('gameList');if(!box)return;const demoGames=!!window.SF_AUTH_USER?.demo;box.innerHTML=!cloudDataReady&&!state.games.length?'<div class="empty-state">Carregando jogos…</div>':state.games.length?state.games.slice().sort((a,b)=>(a.date||'').localeCompare(b.date||'')).map(g=>`<article class="notice-card"><div class="panel-head"><h3>Santa Força × ${esc(g.opponent)}</h3>${demoGames?'':`<div class="card-actions"><button class="icon-btn" type="button" data-edit-game="${esc(g.id)}" aria-label="Editar jogo">✎</button><button class="icon-btn danger" type="button" data-del-game="${esc(g.id)}" aria-label="Excluir jogo">×</button></div>`}</div><p>${esc(fmtDataBR(g.date))} ${esc(g.time||'')} · ${esc(g.place||'Local a definir')}</p><p><b>Placar:</b> ${esc(g.us??'—')} × ${esc(g.them??'—')}</p><small>Convocados: ${esc(g.roster||'A definir')}</small></article>`).join(''):(demoGames?'<div class="empty-state">Nenhum jogo de exemplo nesta demonstração.</div>':'<div class="empty-state">Nenhum jogo cadastrado. Adicione uma partida ou competição.</div>');box.querySelectorAll('[data-edit-game]').forEach(b=>b.onclick=()=>openGame(state.games.find(x=>x.id===b.dataset.editGame)));box.querySelectorAll('[data-del-game]').forEach(b=>b.onclick=async()=>{if(await askConfirm('Excluir este jogo?'))toast('A exclusão precisa da conexão com a nuvem e não foi feita neste aparelho.')})}
  function openGame(g){$('gameForm').reset();$('gameForm').dataset.editId=g?.id||'';$('gameDialog').querySelector('h2').textContent=g?'Editar jogo':'Novo jogo';$('gameOpponent').value=g?.opponent||'';$('gameDate').value=g?.date||'';$('gameTime').value=g?.time||'';$('gamePlace').value=g?.place||'';$('gameUs').value=g?.us??'';$('gameThem').value=g?.them??'';$('gameRoster').value=g?.roster||'';$('gameDialog').showModal()}
  $('addGame').onclick=()=>openGame();document.querySelectorAll('[data-game-close]').forEach(b=>b.onclick=()=>$('gameDialog').close());$('gameForm').onsubmit=e=>{e.preventDefault();const item={opponent:$('gameOpponent').value.trim(),date:$('gameDate').value,us:$('gameUs').value===''?null:+$('gameUs').value,them:$('gameThem').value===''?null:+$('gameThem').value};if(!item.opponent||!item.date||[item.us,item.them].some(v=>v!==null&&(!Number.isInteger(v)||v<0||v>300))){toast('Confira adversário, data e placar.');return}toast('Sem conexão com a nuvem: o jogo não foi salvo neste aparelho.');}; // gravação real é interceptada pela camada cloud
- function renderNotices(){const box=$('noticeList');if(!box)return;if(document.getElementById('page-notices')?.classList.contains('active'))markNoticesRead(state.notices);const admin=isAdmin();const add=$('addNotice');if(add)add.hidden=!admin;const list=sortedNotices(state.notices);box.innerHTML=list.length?list.map(n=>`<article class="notice-card"><div class="panel-head"><h3>${esc(n.title)}</h3>${admin?`<div class="card-actions"><button class="icon-btn" type="button" data-edit-notice="${esc(n.id)}" aria-label="Editar comunicado">✎</button><button class="icon-btn danger" type="button" data-del-notice="${esc(n.id)}" aria-label="Excluir comunicado">×</button></div>`:''}</div><p>${esc(n.body)}</p><small>${esc(n.date||'')} · Comunicado do ADM</small></article>`).join(''):(cloudDataReady?'<div class="empty-state">Nenhum comunicado publicado.</div>':'<div class="empty-state">Carregando comunicados…</div>');box.querySelectorAll('[data-edit-notice]').forEach(b=>b.onclick=()=>openNotice(state.notices.find(x=>String(x.id)===b.dataset.editNotice)));box.querySelectorAll('[data-del-notice]').forEach(b=>b.onclick=async()=>{if(await askConfirm('Excluir este comunicado?'))toast('A exclusão precisa da conexão com a nuvem e não foi feita neste aparelho.')});updateBadges()}
+ function renderNotices(){const box=$('noticeList');if(!box)return;if(document.getElementById('page-notices')?.classList.contains('active'))markNoticesRead(state.notices);const admin=isAdmin();const add=$('addNotice');if(add)add.hidden=!admin;const list=sortedNotices(state.notices);box.innerHTML=list.length?list.map(n=>`<article class="notice-card"><div class="panel-head"><h3>${esc(n.title)}</h3>${admin?`<div class="card-actions"><button class="icon-btn" type="button" data-edit-notice="${esc(n.id)}" aria-label="Editar comunicado">✎</button><button class="icon-btn danger" type="button" data-del-notice="${esc(n.id)}" aria-label="Excluir comunicado">×</button></div>`:''}</div><p>${esc(n.body)}</p><small>${esc(fmtDataBR(n.date))} · Comunicado do ADM</small></article>`).join(''):(cloudDataReady?'<div class="empty-state">Nenhum comunicado publicado.</div>':'<div class="empty-state">Carregando comunicados…</div>');box.querySelectorAll('[data-edit-notice]').forEach(b=>b.onclick=()=>openNotice(state.notices.find(x=>String(x.id)===b.dataset.editNotice)));box.querySelectorAll('[data-del-notice]').forEach(b=>b.onclick=async()=>{if(await askConfirm('Excluir este comunicado?'))toast('A exclusão precisa da conexão com a nuvem e não foi feita neste aparelho.')});updateBadges()}
  function openNotice(n){$('noticeForm').reset();$('noticeForm').dataset.editId=n?.id||'';$('noticeDialog').querySelector('h2').textContent=n?'Editar comunicado':'Novo comunicado';$('noticeTitle').value=n?.title||'';$('noticeBody').value=n?.body||'';$('noticeDialog').showModal()}
  $('addNotice').onclick=()=>openNotice();
  document.querySelectorAll('[data-notice-close]').forEach(b=>b.onclick=()=>$('noticeDialog').close());$('noticeForm').onsubmit=e=>{e.preventDefault();if(!$('noticeTitle').value.trim()||!$('noticeBody').value.trim()){toast('Preencha título e mensagem.');return}toast('Sem conexão com a nuvem: o comunicado não foi publicado neste aparelho.');}; // publicação real é interceptada pela camada cloud
@@ -317,7 +422,7 @@
  function profileStorageKey(uid){const id=uid||currentAccount().id;return id?'sf-profile:'+id:'sf-profile:guest'}
 
  // ---- Perfil na conta (Supabase) -------------------------------------
- // O perfil (foto, nickname, nome, número, posição, bio) é gravado em
+ // O perfil (foto, apelido, nome, número, posição, bio) é gravado em
  // public.profiles, ligado ao user_id. O localStorage vira só cache:
  // desinstalar o app ou trocar de celular não apaga mais o perfil.
  // Estatísticas (vitórias/pontos/partidas) derivam dos jogos, que já
@@ -359,6 +464,7 @@
   return {photoSaved,updatedAt:data[0]?.updated_at||row.updated_at};
  }
  let cloudProfileSyncFor='',cloudProfileSyncPromise=null,cloudProfileLastSyncAt=0;
+ let profileRequestToken=0,cloudProfileSyncToken=0; // token da requisição de perfil (corrida A/B)
  let profileSaveInFlight=false,deferredCloudProfile=null,deferredCloudProfileFor='',deferredNotifiedFor='';
  // Atualiza o perfil na sessão (outro aparelho) sem atropelar salvamento
  // local mais novo: salvamento local ainda não confirmado na nuvem fica
@@ -369,16 +475,22 @@
   const account=currentAccount();
   if(!account.id||window.SF_AUTH_USER?.demo)return Promise.resolve(false);
   if(profileSaveInFlight)return Promise.resolve(false); // salvando agora: não compete
-  if(cloudProfileSyncPromise&&cloudProfileSyncFor===account.id)return cloudProfileSyncPromise;
+  if(cloudProfileSyncPromise&&cloudProfileSyncFor===account.id&&cloudProfileSyncToken===profileRequestToken)return cloudProfileSyncPromise;
   if(!force&&cloudProfileSyncFor===account.id&&Date.now()-cloudProfileLastSyncAt<10000)return Promise.resolve(false);
-  cloudProfileSyncFor=account.id;cloudProfileLastSyncAt=Date.now();
+  // Token da requisição: só a sincronização mais recente, da conta
+  // atual, pode aplicar resultado. Resposta atrasada da conta A (troca
+  // de conta com a leitura em voo) nunca escreve, toasta nem deixa
+  // versão diferida por cima da conta B; e o finally dela não apaga a
+  // promessa da sincronização de B.
+  const requestToken=++profileRequestToken;
+  const isCurrentRequest=()=>requestToken===profileRequestToken&&String(currentAccount().id)===String(account.id);
+  cloudProfileSyncFor=account.id;cloudProfileSyncToken=requestToken;cloudProfileLastSyncAt=Date.now();
   const baseAtStart=read(profileStorageKey(account.id),null)?.cloudUpdatedAt||null;
   cloudProfileSyncPromise=(async()=>{
    try{
     const cloud=await fetchCloudProfile(account.id);
     if(!cloud)return false;
-    if(profileSaveInFlight)return false;
-    if(String(currentAccount().id)!==String(account.id))return false; // trocou de conta: descarta
+    if(profileSaveInFlight||!isCurrentRequest())return false; // salvando ou requisição substituída/trocou de conta: descarta
     const local=read(profileStorageKey(account.id),null);
     // Salvamos neste aparelho enquanto a leitura vinha e ela trouxe a
     // versão anterior ao salvamento: leitura velha, ignora.
@@ -393,7 +505,7 @@
       return false;
      }
      const result=await saveCloudProfile({...profileDefaults(),...local},account.id).catch(()=>null);
-     if(result)write(profileStorageKey(account.id),{...local,pendingSync:!result.photoSaved,photoPending:!result.photoSaved,cloudUpdatedAt:result.updatedAt});
+     if(result&&isCurrentRequest())write(profileStorageKey(account.id),{...local,pendingSync:!result.photoSaved,photoPending:!result.photoSaved,cloudUpdatedAt:result.updatedAt});
      return false;
     }
     if(profileHasData(local)&&!local.cloudUpdatedAt){
@@ -403,12 +515,13 @@
      const localTime=Date.parse(local?.updatedAt||'')||0,cloudTime=Date.parse(cloud.updatedAt||'')||0;
      if(localTime>cloudTime||!profileHasData(cloud)){
       const result=await saveCloudProfile({...profileDefaults(),...local},account.id).catch(()=>null);
-      if(result)write(profileStorageKey(account.id),{...local,pendingSync:!result.photoSaved,photoPending:!result.photoSaved,cloudUpdatedAt:result.updatedAt});
+      if(result&&isCurrentRequest())write(profileStorageKey(account.id),{...local,pendingSync:!result.photoSaved,photoPending:!result.photoSaved,cloudUpdatedAt:result.updatedAt});
       return false;
      }
     }
     if(local&&local.cloudUpdatedAt&&!cloudChanged)return false; // já é a versão atual
     const merged={...profileDefaults(),...cloud,role:account.role,pendingSync:!!local?.photoPending,photoPending:!!local?.photoPending,photo:local?.photoPending&&local.photo?local.photo:cloud.photo,cloudUpdatedAt:cloud.updatedAt};
+    if(!isCurrentRequest())return false;
     if($('profileEditor')&&!$('profileEditor').hidden){
      // Editando agora: não troca os campos debaixo do usuário; aplica
      // ao fechar/descartar a edição (loadProfile).
@@ -418,15 +531,16 @@
      return false;
     }
     deferredCloudProfile=null;
-    if(String(currentAccount().id)!==String(account.id))return false;
+    if(!isCurrentRequest())return false;
     write(profileStorageKey(account.id),merged);
     state.profile=merged;
     loadProfile();
     return true;
    }catch(err){console.warn('Perfil da conta indisponível; usando cópia do aparelho.',err);return false}
-  })().finally(()=>{cloudProfileSyncPromise=null});
+  })().finally(()=>{if(cloudProfileSyncToken===requestToken)cloudProfileSyncPromise=null});
   return cloudProfileSyncPromise;
  }
+ window.addEventListener('sf:signed-out',()=>{profileRequestToken++;cloudProfileSyncFor='';cloudProfileSyncToken=0;deferredCloudProfile=null;deferredCloudProfileFor='';deferredNotifiedFor=''});
  window.addEventListener('sf:app-auth-ready',()=>syncProfileFromCloud(true));
  window.addEventListener('sf:authenticated',()=>syncProfileFromCloud(true));
  // Sessão aberta: volta para a aba / foco / a cada minuto confere se o
@@ -465,7 +579,7 @@
   nicknameInput.value=profile.nickname||'';$('profileFullName').value=profile.fullName||'';$('profileNumber').value=profile.number||'';$('profilePosition').value=profile.position||'';$('profileBio').value=profile.bio||'';
   const initial=(profile.nickname||profile.fullName||account.name||'G').trim().charAt(0).toUpperCase();
   $('profileInitial').textContent=initial;$('profileDisplayName').textContent=profile.fullName||profile.nickname||account.name||'Administrador';
-  $('profileNicknameCaption').textContent=profile.nickname?'“'+profile.nickname+'”':'Nickname não definido';
+  $('profileNicknameCaption').textContent=profile.nickname?'“'+profile.nickname+'”':'Apelido não definido';
   $('profileJersey').textContent=profile.number||'—';$('profilePositionSummary').textContent=profile.position||'Não informada';
   const role=demoProfile?'DEMONSTRAÇÃO':account.role==='admin'?('ADMINISTRADOR'):'ATLETA';$('profileRoleTag').textContent=role;
   $('profileRoleDescription').textContent=demoProfile?'Perfil de exemplo · sem conta · somente leitura':account.role==='admin'?('Administrador principal · conta autenticada'):'Atleta do Santa Força · perfil pessoal';
@@ -618,7 +732,8 @@
    }
    let quality=.82,dataUrl=canvas.toDataURL('image/jpeg',quality);while(dataUrl.length>390000&&quality>.35){quality-=.12;dataUrl=canvas.toDataURL('image/jpeg',quality)}close(dataUrl)};
  })}
- const photoInput=$('profilePhoto');if(photoInput){$('profilePhotoTrigger').onclick=()=>{if(window.SF_AUTH_USER?.demo){toast('Demonstração somente leitura: a foto de perfil é só na conta real; nada foi salvo.');return}photoInput.click()};photoInput.onchange=async e=>{const file=e.target.files?.[0];if(!file)return;try{const img=await loadProfileImageFile(file);const data=await openPhotoCropper(img);if(!data)return;pendingPhoto=data;$('profilePhotoPreview').src=data;$('profilePhotoPreview').classList.add('visible');$('profileEditor').hidden=false;$('profileEditor').scrollIntoView({behavior:'smooth',block:'start'});toast('Foto ajustada. Salve o perfil para confirmar.')}catch(err){toast(err.message)}finally{e.target.value=''}}}
+ const photoInput=$('profilePhoto');if(photoInput){$('profilePhotoTrigger').onclick=()=>{if(window.SF_AUTH_USER?.demo){toast('Demonstração somente leitura: a foto de perfil é só na conta real; nada foi salvo.');return}photoInput.click()};photoInput.onchange=async e=>{const file=e.target.files?.[0];if(!file)return;const photoOwnerId=currentAccount().id;try{const img=await loadProfileImageFile(file);const data=await openPhotoCropper(img);if(!data)return;if(String(currentAccount().id)!==String(photoOwnerId))return; // trocou de conta durante o recorte: descarta a foto de A
+pendingPhoto=data;$('profilePhotoPreview').src=data;$('profilePhotoPreview').classList.add('visible');$('profileEditor').hidden=false;$('profileEditor').scrollIntoView({behavior:'smooth',block:'start'});toast('Foto ajustada. Salve o perfil para confirmar.')}catch(err){toast(err.message)}finally{e.target.value=''}}}
  $('removeProfilePhoto')?.addEventListener('click',()=>{if(window.SF_AUTH_USER?.demo){toast('Demonstração somente leitura: este perfil é de exemplo e nada é salvo.');return}pendingPhoto='';$('profilePhotoPreview').removeAttribute('src');$('profilePhotoPreview').classList.remove('visible');toast('Foto removida da edição. Salve para confirmar.')});
  $('profileBio')?.addEventListener('input',e=>$('profileBioCount').textContent=String(e.target.value.length));
  $('profileCancel')?.addEventListener('click',loadProfile);
@@ -628,7 +743,7 @@
   const ownerId=currentAccount().id;
   if(!ownerId){toast('Entre com sua conta para salvar o perfil.');return}
   const nickname=$('profileNickname').value.trim(),fullName=$('profileFullName').value.trim(),number=$('profileNumber').value.trim();
-  if(!nickname){toast('Informe um nickname.');$('profileNickname').focus();return}
+  if(!nickname){toast('Informe um apelido.');$('profileNickname').focus();return}
   if(number&&!/^\d{1,3}$/.test(number)){toast('O número da camisa deve ter até 3 dígitos.');$('profileNumber').focus();return}
   const previous=read(profileStorageKey(ownerId),null);
   const next={...state.profile,nickname,fullName,number,position:$('profilePosition').value,bio:$('profileBio').value.trim().slice(0,240),photo:pendingPhoto||'',role:currentAccount().role,updatedAt:new Date().toISOString(),pendingSync:true,photoPending:!!previous?.photoPending,cloudUpdatedAt:previous?.cloudUpdatedAt||null};
@@ -649,13 +764,16 @@
     try{await window.SF_DATA.update('athletes',auth.athleteId,{name:fullName||nickname,jersey_number:number===''?null:Number(number),position:next.position||null});window.SF_CLOUD_APP?.refresh?.athletes?.()}
     catch(e){console.warn('Perfil salvo, ficha não acompanhou',e);toast('Perfil salvo na conta, mas a ficha esportiva não acompanhou: confira a ficha do atleta.')}
    }
-   toast(result.photoSaved?'Perfil salvo na sua conta.':'Perfil salvo na sua conta, mas a foto ficou só neste aparelho (pendente).');
+   if(String(currentAccount().id)===String(ownerId))toast(result.photoSaved?'Perfil salvo na sua conta.':'Perfil salvo na sua conta, mas a foto ficou só neste aparelho (pendente).');
   }catch(err){
    console.warn('Falha ao salvar perfil na conta',err);
-   toast('Sem confirmação da conta: o perfil ficou guardado neste aparelho como pendente e sobe sozinho quando a conexão voltar.');
+   if(String(currentAccount().id)===String(ownerId))toast('Sem confirmação da conta: o perfil ficou guardado neste aparelho como pendente e sobe sozinho quando a conexão voltar.');
   }finally{profileSaveInFlight=false;if(btn)btn.disabled=false}
  });
- let renderingNotifications=false;function renderNotifications(){if(renderingNotifications)return;renderingNotifications=true;try{renderNotificationsInner()}finally{renderingNotifications=false}}function renderNotificationsInner(){const box=$('notificationList');if(!box)return;reconcileNotifications();maybeBaselineAll();const all=visibleNotifications();if(document.getElementById('page-notifications')?.classList.contains('active'))markNoticesRead(all);const truncatedWarn=window.SF_LIST_TRUNCATED&&Object.keys(window.SF_LIST_TRUNCATED).some(k=>window.SF_LIST_TRUNCATED[k])?'<div class="empty-state" role="status">Mostrando os avisos mais recentes; há registros mais antigos na nuvem além do limite de leitura desta tela.</div>':'';const shown=all.slice(0,200);const moreWarn=all.length>shown.length?`<div class="empty-state" role="status">Mostrando os ${shown.length} avisos mais recentes de ${all.length}; o contador do sininho considera todos.</div>`:'';box.innerHTML=truncatedWarn+moreWarn+(all.length?shown.map(n=>`<article class="notice-card"><h3>${esc(n.title)}</h3><p>${esc(n.body)}</p><small>${esc(n.date||'Aviso')} · ${esc(n.kindLabel||'Comunicado do ADM')}</small></article>`).join(''):(cloudDataReady?'<div class="empty-state">Você não tem notificações por enquanto.</div>':'<div class="empty-state">Carregando avisos…</div>'));updateBadges()}
+ let renderingNotifications=false;function renderNotifications(){if(renderingNotifications)return;renderingNotifications=true;try{renderNotificationsInner()}finally{renderingNotifications=false}}function renderNotificationsInner(){const box=$('notificationList');if(!box)return;reconcileNotifications();maybeBaselineAll();const all=visibleNotifications();if(document.getElementById('page-notifications')?.classList.contains('active'))markNoticesRead(all);const truncatedWarn=window.SF_LIST_TRUNCATED&&Object.keys(window.SF_LIST_TRUNCATED).some(k=>window.SF_LIST_TRUNCATED[k])?'<div class="empty-state" role="status">Mostrando os avisos mais recentes; há registros mais antigos na nuvem além do limite de leitura desta tela.</div>':'';
+const semInternet=typeof navigator!=='undefined'&&navigator.onLine===false;
+const cargaIncompleta=isRealUser()&&(semInternet||!window.SF_CLOUD_READY||['notices','trainings','games'].some(m=>window.SF_MODULE_STATUS?.[m]?.status==='error'));
+const offlineWarn=cargaIncompleta?`<div class="empty-state" role="status">${semInternet?'Você está sem internet: o sininho mostra só o que já tinha chegado neste aparelho e o contador pode estar incompleto — pode haver avisos novos na nuvem. Quando a conexão voltar, ele atualiza sozinho.':'Parte dos avisos ainda não confirmou na nuvem (carga parcial): o sininho e o contador podem estar incompletos por enquanto. O aplicativo tenta de novo sozinho.'}</div>`:'';const shown=all.slice(0,200);const moreWarn=all.length>shown.length?`<div class="empty-state" role="status">Mostrando os ${shown.length} avisos mais recentes de ${all.length}; o contador do sininho considera todos.</div>`:'';box.innerHTML=offlineWarn+truncatedWarn+moreWarn+(all.length?shown.map(n=>`<article class="notice-card"><h3>${esc(n.title)}</h3><p>${esc(n.body)}</p><small>${esc(fmtDataBR(n.date)||'Aviso')} · ${esc(n.kindLabel||'Comunicado do ADM')}</small></article>`).join(''):(cargaIncompleta?'<div class="empty-state">Nenhum aviso confirmado neste aparelho por enquanto — sem conexão/confirmação da nuvem, isso não quer dizer que não haja avisos novos.</div>':cloudDataReady?'<div class="empty-state">Você não tem notificações por enquanto.</div>':'<div class="empty-state">Carregando avisos…</div>'));updateBadges()}
  $('clearNotifications').onclick=async()=>{
  const btn=$('clearNotifications');if(btn.disabled)return;
  const all=visibleNotifications();

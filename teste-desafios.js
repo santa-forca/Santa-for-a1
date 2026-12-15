@@ -42,6 +42,7 @@ function clienteFalso(db, papel, meuAtletaId) {
     eq(col, val) { this.filters.push(r => String(r[col]) === String(val)); return this; }
     in(col, vals) { this.filters.push(r => vals.map(String).includes(String(r[col]))); return this; }
     not(col, op, val) { if (op === 'is' && val === null) this.filters.push(r => r[col] != null); return this; }
+    is(col, val) { this.filters.push(r => (r[col] ?? null) === val); return this; }
     order(col, { ascending } = {}) { this.ord = [col, ascending]; return this; }
     limit(n) { this.lim = n; return this; }
     insert(row) { this.op = 'insert'; this.row = row; return this; }
@@ -69,30 +70,56 @@ function clienteFalso(db, papel, meuAtletaId) {
       if (this.table === 'sf_challenges') {
         if (!admin) return negado;
         if (this.op === 'insert') {
+          if (this.row.id && linhas.some(r => String(r.id) === String(this.row.id))) {
+            return { data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint' } };
+          }
           const novo = { id: 'c' + (++db.seq), created_at: '2026-01-03T00:00:00Z', ...this.row };
-          linhas.push(novo); return { data: [novo], error: null };
+          linhas.push(novo);
+          if (db.perderRespostaInsert) { // gravou, mas a resposta se perdeu
+            db.perderRespostaInsert = false;
+            return { data: null, error: { code: '', message: 'Failed to fetch' } };
+          }
+          return { data: [{ ...novo }], error: null };
         }
-        if (this.op === 'update') { linhas.filter(passa).forEach(r => Object.assign(r, this.row)); return { data: [], error: null }; }
+        if (this.op === 'update') {
+          const afetadas = linhas.filter(passa);
+          afetadas.forEach(r => Object.assign(r, this.row));
+          return { data: afetadas.map(r => ({ ...r })), error: null };
+        }
         if (this.op === 'delete') {
-          const ids = linhas.filter(passa).map(r => r.id);
+          const apagadas = linhas.filter(passa);
+          const ids = apagadas.map(r => r.id);
           db.sf_challenges = linhas.filter(r => !ids.includes(r.id));
           db.sf_challenge_progress = db.sf_challenge_progress.filter(p => !ids.includes(p.challenge_id));
-          return { data: [], error: null };
+          return { data: apagadas.map(r => ({ ...r })), error: null };
         }
       }
       if (this.table === 'sf_challenge_progress') {
+        if (this.op === 'insert') {
+          if (!admin && String(this.row.athlete_id) !== String(meuAtletaId)) return negado;
+          if (linhas.some(r => r.challenge_id === this.row.challenge_id &&
+              String(r.athlete_id) === String(this.row.athlete_id))) {
+            return { data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint' } };
+          }
+          const novo = { id: 'p' + (++db.seq), ...this.row };
+          linhas.push(novo); return { data: [{ ...novo }], error: null };
+        }
         if (this.op === 'upsert') {
           if (!admin && String(this.row.athlete_id) !== String(meuAtletaId)) return negado;
-          const ex = linhas.find(r => r.challenge_id === this.row.challenge_id &&
+          let ex = linhas.find(r => r.challenge_id === this.row.challenge_id &&
             String(r.athlete_id) === String(this.row.athlete_id));
           if (ex) Object.assign(ex, this.row);
-          else linhas.push({ id: 'p' + (++db.seq), ...this.row });
-          return { data: [], error: null };
+          else { ex = { id: 'p' + (++db.seq), ...this.row }; linhas.push(ex); }
+          return { data: [{ ...ex }], error: null };
         }
-        if (this.op === 'update') { // desfazer conclusão: só ADM
-          if (!admin) return negado;
-          linhas.filter(passa).forEach(r => Object.assign(r, this.row));
-          return { data: [], error: null };
+        if (this.op === 'update') {
+          // outro aparelho grava entre a leitura e este UPDATE (corrida CAS)
+          if (db.antesDoUpdateProgresso) {
+            const hook = db.antesDoUpdateProgresso; db.antesDoUpdateProgresso = null; hook();
+          }
+          const afetadas = linhas.filter(passa);
+          afetadas.forEach(r => Object.assign(r, this.row));
+          return { data: afetadas.map(r => ({ ...r })), error: null };
         }
       }
       return { data: [], error: null };
@@ -117,16 +144,16 @@ function elFalso() {
   const listeners = {};
   return {
     innerHTML: '', listeners,
-    addEventListener(tipo, fn) { listeners[tipo] = fn; },
+    addEventListener(tipo, fn) { (listeners[tipo] = listeners[tipo] || []).push(fn); },
     querySelector() { return null; },
-    clicar(dataset) { listeners.click({ target: { closest: () => ({ dataset }) } }); },
+    clicar(dataset) { (listeners.click || []).slice().forEach(fn => fn({ target: { closest: () => ({ dataset }) } })); },
     enviar(dataset, campos) {
       const form = {
         dataset,
         elements: Object.entries(campos).map(([name, value]) => ({ name, value })),
         closest() { return form; }
       };
-      listeners.submit({ target: form, preventDefault() {} });
+      (listeners.submit || []).slice().forEach(fn => fn({ target: form, preventDefault() {} }));
     }
   };
 }
@@ -296,6 +323,106 @@ function ctxFalso({ db, papel = 'student', atleta = 'atleta-1', demo = false, co
   ok('atleta sem ficha vinculada vê aviso e não tem formulário de progresso',
     /não está vinculada/.test(elSem.innerHTML) &&
     !/data-sfd-form="progresso"/.test(elSem.innerHTML));
+
+  /* ---------- abrir/fechar/reabrir não duplica listener nem cadastro ---------- */
+  const dbRe = bancoInicial();
+  const elRe = elFalso();
+  const ctxRe = ctxFalso({ db: dbRe });
+  await mod.montar(elRe, ctxRe);
+  await mod.montar(elRe, ctxRe);
+  await mod.montar(elRe, ctxRe);
+  ok('remontar no mesmo elemento não empilha listeners',
+    elRe.listeners.click.length === 1 && elRe.listeners.submit.length === 1);
+  elRe.clicar({ sfd: 'somar', id: 'c1', valor: '10' });
+  await tick();
+  ok('um toque após reabrir 3x soma uma vez só',
+    dbRe.sf_challenge_progress.find(p => p.athlete_id === 'atleta-1')?.progress === 10);
+
+  const elReAdm = elFalso();
+  const ctxReAdm = ctxFalso({ db: dbRe, papel: 'admin', atleta: null });
+  await mod.montar(elReAdm, ctxReAdm);
+  await mod.montar(elReAdm, ctxReAdm);
+  await mod.montar(elReAdm, ctxReAdm);
+  const antesReAdm = dbRe.sf_challenges.length;
+  elReAdm.enviar({ sfdForm: 'desafio' },
+    { title: 'Desafio reaberto', goal: '20', unit: 'voltas', ends_at: '2999-12-31', active: 'on' });
+  await tick();
+  ok('um cadastro após reabrir 3x cria um desafio só',
+    dbRe.sf_challenges.length === antesReAdm + 1 &&
+    dbRe.sf_challenges.filter(c => c.title === 'Desafio reaberto').length === 1);
+
+  // cadastro cuja resposta se perdeu: retentativa reusa o UUID, sem duplicar
+  dbRe.perderRespostaInsert = true;
+  elReAdm.enviar({ sfdForm: 'desafio' },
+    { title: 'Desafio sem resposta', goal: '15', unit: 'minutos', ends_at: '2999-12-31', active: 'on' });
+  await tick();
+  elReAdm.enviar({ sfdForm: 'desafio' },
+    { title: 'Desafio sem resposta', goal: '15', unit: 'minutos', ends_at: '2999-12-31', active: 'on' });
+  await tick();
+  ok('retentativa de cadastro sem resposta não duplica (UUID estável)',
+    dbRe.sf_challenges.filter(c => c.title === 'Desafio sem resposta').length === 1 &&
+    ctxReAdm.toasts.some(t => /Desafio criado/.test(t)));
+
+  /* ---------- progresso simultâneo não perde incremento ---------- */
+  const dbSim = bancoInicial();
+  dbSim.sf_challenge_progress.push(
+    { id: 'p-ana', challenge_id: 'c1', athlete_id: 'atleta-1', progress: 40, completed_at: null, updated_at: '2026-01-02T00:00:00Z' });
+  const elA = elFalso(), elB = elFalso();
+  await mod.montar(elA, ctxFalso({ db: dbSim }));
+  await mod.montar(elB, ctxFalso({ db: dbSim })); // tela B com total velho (40)
+  elA.clicar({ sfd: 'somar', id: 'c1', valor: '10' });
+  await tick();
+  elB.clicar({ sfd: 'somar', id: 'c1', valor: '10' });
+  await tick();
+  ok('somar com tela velha soma sobre o total fresco (40+10+10=60)',
+    dbSim.sf_challenge_progress.find(p => p.id === 'p-ana').progress === 60);
+
+  // corrida de verdade: outro aparelho grava entre a leitura e o UPDATE
+  dbSim.antesDoUpdateProgresso = () => {
+    dbSim.sf_challenge_progress.find(p => p.id === 'p-ana').progress += 5;
+  };
+  elA.clicar({ sfd: 'somar', id: 'c1', valor: '10' });
+  await tick(); await tick();
+  ok('corrida leitura/escrita: CAS relê e soma sem perder (60+5+10=75)',
+    dbSim.sf_challenge_progress.find(p => p.id === 'p-ana').progress === 75);
+
+  // definir total com tela velha não sobrescreve incremento alheio
+  const elC = elFalso(), elD = elFalso();
+  const ctxD = ctxFalso({ db: dbSim });
+  await mod.montar(elC, ctxFalso({ db: dbSim }));
+  await mod.montar(elD, ctxD);
+  elC.clicar({ sfd: 'somar', id: 'c1', valor: '5' });
+  await tick(); // total real: 80; tela D ainda vê 75
+  elD.enviar({ sfdForm: 'progresso', id: 'c1' }, { valor: '70', modo: 'definir' });
+  await tick();
+  ok('definir total com tela velha é recusado sem sobrescrever',
+    dbSim.sf_challenge_progress.find(p => p.id === 'p-ana').progress === 80 &&
+    ctxD.toasts.some(t => /mudou em outro aparelho/.test(t)));
+
+  /* ---------- 0 linhas afetadas não anuncia sucesso ---------- */
+  const dbZero = bancoInicial();
+  const elZero = elFalso();
+  const ctxZero = ctxFalso({ db: dbZero, papel: 'admin', atleta: null });
+  await mod.montar(elZero, ctxZero);
+  dbZero.sf_challenges = dbZero.sf_challenges.filter(c => c.id !== 'c1'); // apagado em outro aparelho
+  elZero.clicar({ sfd: 'alternar', id: 'c1' });
+  await tick();
+  ok('alternar desafio já excluído (0 linhas) não anuncia sucesso',
+    ctxZero.toasts.some(t => /não foi desativado/.test(t)) &&
+    !ctxZero.toasts.some(t => /Desafio desativado/.test(t)));
+
+  const dbZero2 = bancoInicial();
+  dbZero2.sf_challenge_progress.push(
+    { id: 'p-ana2', challenge_id: 'c1', athlete_id: 'atleta-1', progress: 100, completed_at: '2026-01-02T00:00:00Z', updated_at: '2026-01-02T00:00:00Z' });
+  const elZero2 = elFalso();
+  const ctxZero2 = ctxFalso({ db: dbZero2, papel: 'admin', atleta: null });
+  await mod.montar(elZero2, ctxZero2);
+  dbZero2.sf_challenge_progress = dbZero2.sf_challenge_progress.filter(p => p.id !== 'p-ana2');
+  elZero2.enviar({ sfdForm: 'desfazer', id: 'p-ana2', desafio: 'c1' }, { valor: '70' });
+  await tick();
+  ok('desfazer conclusão já removida (0 linhas) não anuncia sucesso',
+    ctxZero2.toasts.some(t => /não foi desfeita/.test(t)) &&
+    !ctxZero2.toasts.some(t => /Conclusão desfeita/.test(t)));
 
   console.log(`\n${passed} testes passaram.`);
 })().catch(e => { console.error('FALHOU:', e.message); process.exit(1); });

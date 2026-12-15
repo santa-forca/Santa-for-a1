@@ -326,7 +326,8 @@ for (const variant of [{ native: null, label: 'site sem Capacitor' }, { native: 
   ok('perfil: versão adiada de conta real não grava na chave da demo',
     /deferredCloudProfile&&!profileSaveInFlight&&!window\.SF_AUTH_USER\?\.demo/.test(enh));
   ok('avisos: leituras da demo ficam só em memória',
-    /saveReminderReads=\(\)=>\{const k=reminderReadKey\(\);if\(k&&isRealUser\(\)\)write\(k,/.test(enh));
+    /saveReminderReads=\(\)=>\{const k=reminderReadKey\(\);if\(k&&canSaveNotifState\(\)\)write\(k,/.test(enh) &&
+    /canSaveNotifState=\(\)=>!!notifUserKey&&!notifDemoState/.test(enh));
 }
 
 /* ---------- 5. demo.html: SEM chat, somente leitura, guarda nativa ---------- */
@@ -385,9 +386,9 @@ for (const variant of [{ native: null, label: 'site sem Capacitor' }, { native: 
 
   // Cache/allowlist: chat fora, QR de presença dentro e atualizado.
   const sw = read('sw.js');
-  ok('sw.js: precache sem sf-chat.js, com sf-presenca-qr.js e cache v333',
+  ok('sw.js: precache sem sf-chat.js, com sf-presenca-qr.js e cache v336',
     !sw.includes('sf-chat.js') && sw.includes('"./sf-presenca-qr.js"') &&
-    sw.includes('santa-forca-shell-v333'));
+    sw.includes('santa-forca-shell-v336'));
   // Sem zoom de página (pinça/toque duplo) no app, no site e na demo.
   const indexHtml = read('index.html');
   const tema = read('sf-theme-azul.css');

@@ -604,21 +604,24 @@
    * nuvem (mesma ideia do diário dos módulos): reenvio de formulário
    * cujo registro foi apagado por outro ADM não recria o registro. */
   const appliedKeyFor = (uid) => `sf-core-applied-v1:${encodeURIComponent(String(uid))}`;
-  function rememberApplied(table, id) {
-    const captured = captureAccount();
-    if (!captured || !table || !id) return;
+  function rememberApplied(table, id, ownerUid) {
+    /* ownerUid capturado na origem da gravação: se a conta trocou
+     * enquanto a rede respondia, o diário vai para a dona original,
+     * nunca para a conta nova. Sem ownerUid, vale a conta atual. */
+    const uid = ownerUid ? String(ownerUid) : captureAccount()?.uid;
+    if (!uid || !table || !id) return;
     try {
-      const key = appliedKeyFor(captured.uid);
+      const key = appliedKeyFor(uid);
       const list = JSON.parse(localStorage.getItem(key) || "[]").filter(x => x !== `${table}:${id}`);
       list.push(`${table}:${id}`);
       localStorage.setItem(key, JSON.stringify(list.slice(-500)));
     } catch { /* diário é proteção extra; a conferência no servidor continua */ }
   }
-  function wasApplied(table, id) {
-    const captured = captureAccount();
-    if (!captured || !table || !id) return false;
+  function wasApplied(table, id, ownerUid) {
+    const uid = ownerUid ? String(ownerUid) : captureAccount()?.uid;
+    if (!uid || !table || !id) return false;
     try {
-      return JSON.parse(localStorage.getItem(appliedKeyFor(captured.uid)) || "[]")
+      return JSON.parse(localStorage.getItem(appliedKeyFor(uid)) || "[]")
         .includes(`${table}:${id}`);
     } catch { return false; }
   }

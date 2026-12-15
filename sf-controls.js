@@ -78,6 +78,35 @@
     if (max && compareDate(d, max) > 0) return true;
     return false;
   }
+  // "Hoje/agora" do seletor é a data/hora de parede em
+  // America/Fortaleza (fuso do projeto), não a do aparelho: os
+  // valores do formulário (treino/jogo/lembrete) são horários de lá.
+  // month volta 0-11, como o resto dos helpers. Sem o fuso no
+  // WebView, cai para o relógio do aparelho.
+  var sfTzFmt = null;
+  function fortalezaNow(ms) {
+    var instant = typeof ms === 'number' ? ms
+      : (typeof window !== 'undefined' && window.SF_SERVER_NOW_MS
+          ? window.SF_SERVER_NOW_MS() : Date.now());
+    var d = new Date(instant);
+    try {
+      sfTzFmt = sfTzFmt || new Intl.DateTimeFormat('en-US', {
+        timeZone: 'America/Fortaleza', year: 'numeric', month: '2-digit',
+        day: '2-digit', hour: '2-digit', minute: '2-digit',
+        second: '2-digit', hourCycle: 'h23'
+      });
+      var out = {};
+      sfTzFmt.formatToParts(d).forEach(function (part) {
+        if (part.type !== 'literal') out[part.type] = Number(part.value);
+      });
+      if ([out.year, out.month, out.day].every(Number.isFinite)) {
+        return { year: out.year, month: out.month - 1, day: out.day,
+          hour: out.hour % 24, minute: out.minute, second: out.second };
+      }
+    } catch (e) { /* sem o fuso: relógio do aparelho */ }
+    return { year: d.getFullYear(), month: d.getMonth(), day: d.getDate(),
+      hour: d.getHours(), minute: d.getMinutes(), second: d.getSeconds() };
+  }
   // step do input time é em segundos; devolve o passo em minutos (1..60)
   function stepMinutes(stepAttr) {
     var s = parseInt(stepAttr, 10);
@@ -90,7 +119,7 @@
     parseTimeValue: parseTimeValue, dateToValue: dateToValue,
     timeToValue: timeToValue, formatDateBR: formatDateBR,
     compareDate: compareDate, isDateOutOfRange: isDateOutOfRange,
-    stepMinutes: stepMinutes
+    stepMinutes: stepMinutes, fortalezaNow: fortalezaNow
   };
 
   if (typeof window === 'undefined' || typeof document === 'undefined') {
@@ -130,6 +159,7 @@
     'outline-offset:1px;border-color:var(--sf-orange)}',
     '.sf-ctl-btn:disabled{opacity:.45;cursor:not-allowed}',
     '.sf-ctl-btn.sf-invalid{border-color:var(--sf-cream);box-shadow:0 0 0 2px var(--sf-orange)}',
+    '.sf-invalid-field{border-color:var(--sf-orange)!important;box-shadow:0 0 0 2px rgba(218,3,10,.45)}',
     '.sf-ctl-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
     '.sf-ctl-text.sf-placeholder{color:var(--sf-muted)}',
     '.sf-ctl-icon{flex:0 0 auto;width:22px;height:22px;color:var(--sf-orange-light);display:grid;place-items:center}',
@@ -403,7 +433,11 @@
     button.appendChild(icon);
     wrap.appendChild(button);
     node.addEventListener('invalid', function () { button.classList.add('sf-invalid'); });
-    node.addEventListener('change', function () { button.classList.remove('sf-invalid'); });
+    ['change', 'input'].forEach(function (t) {
+      node.addEventListener(t, function () {
+        if (!node.willValidate || node.checkValidity()) button.classList.remove('sf-invalid');
+      });
+    });
     return { wrap: wrap, button: button, text: text };
   }
   function syncButton(node, ctl, display, isPlaceholder) {
@@ -657,11 +691,11 @@
       var panel = el('div', 'sf-panel');
       panel.setAttribute('role', 'dialog');
       panel.setAttribute('aria-label', labelText(input) || 'Selecionar data e hora');
-      var now = new Date();
+      var now = fortalezaNow();
       var curDate = parseDateValue(input.value);
       var curTime = parseTimeValue(input.value);
-      var draftDate = curDate || { year: now.getFullYear(), month: now.getMonth(), day: now.getDate() };
-      var draftTime = curTime || { hour: now.getHours(), minute: now.getMinutes(), second: 0 };
+      var draftDate = curDate || { year: now.year, month: now.month, day: now.day };
+      var draftTime = curTime || { hour: now.hour, minute: now.minute, second: 0 };
       var view = { year: draftDate.year, month: draftDate.month };
       var minDate = hasDate ? parseDateValue(input.min) : null;
       var maxDate = hasDate ? parseDateValue(input.max) : null;
@@ -708,7 +742,7 @@
             var btn = el('button', 'sf-day', String(day));
             btn.type = 'button';
             btn.setAttribute('aria-label', formatDateBR(d));
-            if (day === now.getDate() && view.month === now.getMonth() && view.year === now.getFullYear()) {
+            if (day === now.day && view.month === now.month && view.year === now.year) {
               btn.classList.add('sf-today');
             }
             if (compareDate(d, draftDate) === 0 && (curDate || type === 'datetime-local')) {
@@ -770,9 +804,9 @@
       var todayBtn = el('button', 'sf-btn', hasTime && !hasDate ? 'Agora' : 'Hoje');
       todayBtn.type = 'button';
       todayBtn.addEventListener('click', function () {
-        var n = new Date();
-        draftDate = { year: n.getFullYear(), month: n.getMonth(), day: n.getDate() };
-        draftTime = { hour: n.getHours(), minute: n.getMinutes(), second: 0 };
+        var n = fortalezaNow();
+        draftDate = { year: n.year, month: n.month, day: n.day };
+        draftTime = { hour: n.hour, minute: n.minute, second: 0 };
         if (type === 'date') { commit(dateToValue(draftDate)); closePanel(true); return; }
         view = { year: draftDate.year, month: draftDate.month };
         if (hasDate) renderCal();
@@ -889,13 +923,18 @@
       if (window.console) console.warn('[sf-controls] não foi possível aprimorar', node, e);
     }
   }
+  function takeOverValidation(form) {
+    // Sem balão nativo: a conferência é de validateSubmit (pt-BR).
+    // Formulário com novalidate do AUTOR fica fora (validação própria).
+    if (form.noValidate && form.dataset.sfManualValidate !== '1') return;
+    form.noValidate = true;
+    form.dataset.sfManualValidate = '1';
+  }
   function scan(root) {
     if (!root || root.nodeType !== 1 && root !== document) return;
-    // Sem balão nativo: todo formulário é conferido por validateSubmit.
-    if (root.tagName === 'FORM') root.noValidate = true;
+    if (root.tagName === 'FORM') takeOverValidation(root);
     if (root.querySelectorAll) {
-      Array.prototype.forEach.call(root.querySelectorAll('form'),
-        function (f) { f.noValidate = true; });
+      Array.prototype.forEach.call(root.querySelectorAll('form'), takeOverValidation);
     }
     if (root !== document && root.matches && root.matches(SELECTOR)) enhance(root);
     if (root.querySelectorAll) {
@@ -931,6 +970,13 @@
       attributes: true, attributeFilter: ['disabled']
     });
     document.addEventListener('submit', validateSubmit, true);
+    ['input', 'change'].forEach(function (t) {
+      document.addEventListener(t, function (e) {
+        var f = e.target;
+        if (!f || !f.classList || !f.classList.contains('sf-invalid-field')) return;
+        if (!f.willValidate || f.checkValidity()) f.classList.remove('sf-invalid-field');
+      }, true);
+    });
     document.addEventListener('invalid', function (e) {
       e.preventDefault();
     }, true);
@@ -945,6 +991,12 @@
     if (v.valueMissing) return 'Preencha “' + label + '” para continuar.';
     if (v.typeMismatch && field.type === 'email')
       return 'Confira “' + label + '”: o e-mail parece incompleto.';
+    if (v.typeMismatch && field.type === 'url')
+      return 'Confira “' + label + '”: informe um link completo, começando com https://';
+    if (v.badInput)
+      return 'Confira “' + label + '”: o valor digitado não é um número válido.';
+    if (v.tooLong)
+      return '“' + label + '” está longo demais.';
     if (v.patternMismatch) return 'Confira “' + label + '”: use o formato pedido no campo.';
     if (v.tooShort) return '“' + label + '” está curto demais.';
     if (v.rangeUnderflow || v.rangeOverflow)
@@ -954,9 +1006,13 @@
   }
   function validateSubmit(e) {
     var form = e.target;
-    if (!form || form.tagName !== 'FORM' || form.noValidate) return;
-    // O balão nativo nunca aparece: a conferência é nossa, em pt-BR.
+    if (!form || form.tagName !== 'FORM') return;
+    // novalidate do autor (sem a nossa marca) = validação própria dele.
+    // Antes, o scan marcava noValidate em tudo e esta função desistia
+    // sempre: nenhum formulário era conferido.
+    if (form.noValidate && form.dataset.sfManualValidate !== '1') return;
     form.noValidate = true;
+    form.dataset.sfManualValidate = '1';
     var fields = Array.prototype.slice.call(
       form.querySelectorAll('input, select, textarea'));
     var invalid = fields.filter(function (f) {

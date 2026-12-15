@@ -143,9 +143,12 @@
   // Data local (não UTC): à noite em UTC-3, toISOString() já virou o dia
   // seguinte e o treino de hoje sumia do "próximo treinamento".
   function localToday() {
-    const now = new Date(window.SF_SERVER_NOW_MS?.() ?? Date.now());
-    const pad = n => String(n).padStart(2, '0');
-    return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    const ms = window.SF_SERVER_NOW_MS?.() ?? Date.now();
+    try {
+      const parts = new Intl.DateTimeFormat('en-CA',{timeZone:'America/Fortaleza',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date(ms));
+      const get=t=>parts.find(x=>x.type===t)?.value;
+      return `${get('year')}-${get('month')}-${get('day')}`;
+    } catch { const now=new Date(ms);const pad=n=>String(n).padStart(2,'0');return `${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())}`; }
   }
   function parseDateOnly(value) {
     if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
@@ -386,6 +389,11 @@
     } catch { /* histórico indisponível: navegação segue sem voltar interno */ }
   }
   function navGoTo(page, scrollY) {
+    // Página que não existe mais no documento (ex.: entrada antiga de
+    // Novidades): showPage apagaria todas as páginas e deixaria a tela
+    // vazia; cai para o Início. Páginas da Central são criadas pelo
+    // clique no botão do módulo, por isso ficam fora desta guarda.
+    if (page && !MODULE_PAGES.has(page) && !$('page-' + page)) page = 'dashboard';
     navSuppressPush = true;
     window.__sfNavRestoreY = typeof scrollY === 'number' ? scrollY : 0;
     try {
@@ -401,16 +409,43 @@
       syncNavState();
     }
   }
+  // Escape entregue na própria camada: o recorte de foto escuta no
+  // overlay dele (#sfPhotoCropper.onkeydown) e não receberia um evento
+  // disparado no document; prompt/modal/confirmação escutam no document
+  // em captura e recebem do mesmo jeito pelo caminho do evento.
+  function navEscape(el) {
+    el.dispatchEvent(new KeyboardEvent('keydown',
+      { key: 'Escape', bubbles: true, cancelable: true }));
+  }
   function navCloseTopLayer() {
+    // Recorte de foto (z-index mais alto): voltar cancela o recorte,
+    // sem navegar para a tela de trás nem salvar foto nenhuma.
+    const crop = document.querySelector('#sfPhotoCropper:not([hidden])');
+    if (crop) { navEscape(crop); return true; }
+    const modal = document.querySelector('.sf-modal-overlay, .sf-confirm-overlay');
+    if (modal) { navEscape(modal); return true; }
     const panel = document.querySelector('.sf-panel');
     if (panel) { window.sfControls?.closeAll?.(); return true; }
-    if (document.querySelector('.sf-modal-overlay, .sf-confirm-overlay')) {
-      document.dispatchEvent(new KeyboardEvent('keydown',
-        { key: 'Escape', bubbles: true, cancelable: true }));
+    // sfPrompt: overlay sem classe própria (role=dialog + aria-modal +
+    // campo de texto), às vezes dentro de um <dialog> aberto — fecha o
+    // prompt (resolve null) antes do diálogo de trás. O cartão do
+    // recorte também tem campo (zoom), mas já foi tratado acima e é
+    // excluído aqui para o recorte fechado não fingir prompt aberto.
+    const prompt = [...document.querySelectorAll(
+      'div[role="dialog"][aria-modal="true"]')]
+      .find(el => !el.classList.contains('sf-crop-card')
+        && !el.classList.contains('sf-modal-card')
+        && el.querySelector('input, textarea'));
+    if (prompt) { navEscape(prompt); return true; }
+    const dialog = document.querySelector('dialog[open]');
+    if (dialog) {
+      // "cancel" primeiro: quem espera a resposta do diálogo (ex.:
+      // sfDialog de confirmação/texto) resolve como cancelado em vez
+      // de ficar pendurado com o diálogo fechado por fora.
+      dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
+      if (dialog.open) dialog.close();
       return true;
     }
-    const dialog = document.querySelector('dialog[open]');
-    if (dialog) { dialog.close(); return true; }
     return false;
   }
   window.addEventListener('popstate', event => {
@@ -433,6 +468,11 @@
     appPlugin?.addListener?.('backButton', ({ canGoBack } = {}) => {
       if (navCloseTopLayer()) return;
       if (canGoBack || navDepth > 0) history.back();
+      // Sem histórico interno (ex.: plugin assumiu o voltar): sair de
+      // uma função de Novidades volta ao hub — o hub desmonta a função
+      // e desliga a câmera — em vez de fechar o app direto da função.
+      else if (/^novidade-/.test(currentPage())) navGoTo('novidades', 0);
+      else if (currentPage() === 'novidades') navGoTo('dashboard', 0);
       else appPlugin.exitApp?.();
     });
   } catch { /* sem plugin: vale o histórico */ }

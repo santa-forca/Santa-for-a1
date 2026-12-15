@@ -120,18 +120,46 @@
     return out.sort((a, b) => (a.date || "9999").localeCompare(b.date || "9999") || a.time.localeCompare(b.time));
   }
 
-  const todayKey = () => {
-    const d = new Date(window.SF_SERVER_NOW_MS?.() ?? Date.now());
-    return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("-");
+  // "Hoje" do toast/sininho é o dia em America/Fortaleza (fuso do
+  // projeto), não o do aparelho: viagem/fuso errado não muda o dia
+  // do treino nem a data mostrada no aviso.
+  const SF_TZ = "America/Fortaleza";
+  let sfTzFmt = null;
+  const fortalezaParts = (ms) => {
+    const d = new Date(ms);
+    try {
+      sfTzFmt = sfTzFmt || new Intl.DateTimeFormat("en-US", {
+        timeZone: SF_TZ, year: "numeric", month: "2-digit", day: "2-digit"
+      });
+      const out = {};
+      for (const part of sfTzFmt.formatToParts(d)) {
+        if (part.type !== "literal") out[part.type] = Number(part.value);
+      }
+      if ([out.year, out.month, out.day].every(Number.isFinite)) return out;
+    } catch { /* WebView sem o fuso: relógio do aparelho */ }
+    return { year: d.getFullYear(), month: d.getMonth() + 1, day: d.getDate() };
   };
+  const dateKeyPlus = (days) => {
+    const p = fortalezaParts(window.SF_SERVER_NOW_MS?.() ?? Date.now());
+    const d = new Date(Date.UTC(p.year, p.month - 1, p.day + days));
+    return [d.getUTCFullYear(), String(d.getUTCMonth() + 1).padStart(2, "0"),
+      String(d.getUTCDate()).padStart(2, "0")].join("-");
+  };
+  const todayKey = () => dateKeyPlus(0);
   const isUpcoming = (t) => !t.date || t.date >= todayKey();
+  // Janela do sininho (mesma da central em enhancements.js): hoje até
+  // +30 dias. Treino mais longe entra no contador quando se aproximar;
+  // o toast de treino novo continua avisando na publicação.
+  const BELL_EVENT_WINDOW_DAYS = 30;
+  const isInBellWindow = (t) =>
+    !!t.date && t.date >= todayKey() && t.date <= dateKeyPlus(BELL_EVENT_WINDOW_DAYS);
 
   function formatTrainingWhen(t) {
     let date = "data a definir";
     if (/^\d{4}-\d{2}-\d{2}/.test(t.date)) {
-      const d = new Date(t.date.slice(0, 10) + "T12:00:00");
+      const d = new Date(t.date.slice(0, 10) + "T12:00:00Z");
       if (!Number.isNaN(d.getTime())) {
-        date = d.toLocaleDateString("pt-BR", { weekday: "short", day: "2-digit", month: "short" });
+        date = d.toLocaleDateString("pt-BR", { weekday: "short", day: "2-digit", month: "short", timeZone: SF_TZ });
       }
     } else if (t.date) date = t.date;
     return [date, t.time || null, t.place || null].filter(Boolean).join(" · ");
@@ -166,7 +194,7 @@
   };
   const unreadTrainings = () => {
     const seen = new Set(store.seenTrainings);
-    return currentTrainings.filter((t) => isUpcoming(t) && !seen.has(t.key));
+    return currentTrainings.filter((t) => isInBellWindow(t) && !seen.has(t.key));
   };
   // Sininho recebe tudo: comunicados + lembretes + treinos/jogos. Com a
   // central presente ela conta comunicados (baseline + notice_reads);
@@ -398,6 +426,13 @@
   /* ---------- marcar como lido ---------- */
   function markRead(kind) {
     if (!window.SF_AUTH_USER) return; // clique atrás do login não grava "visto" de ninguém
+    if (storeKey !== "sf-avisos-ui:v1:" + identity()) {
+      // Trocou de conta e a lista em memória ainda é da anterior:
+      // recarrega o visto da conta nova e NÃO marca os ids antigos nela.
+      loadStore(); currentNotices = []; currentTrainings = [];
+      hasNotices = hasTrainings = false; updateBadges(); return;
+    }
+    const ownerUid = String(window.SF_AUTH_USER.id || "");
     if (kind === "notices" || kind === "all") {
       store.seenNotices = [...new Set([...store.seenNotices, ...currentNotices.map((n) => n.key)])].slice(-MAX_IDS);
     }
@@ -409,7 +444,7 @@
     const ids = [];
     if (kind === "notices" || kind === "all") ids.push(...currentNotices.map((n) => String(n.key)));
     if (kind === "trainings" || kind === "all") ids.push(...currentTrainings.map((t) => "training:" + t.key));
-    if (ids.length) window.dispatchEvent(new CustomEvent("sf:avisos-read", { detail: { kind, ids } }));
+    if (ids.length) window.dispatchEvent(new CustomEvent("sf:avisos-read", { detail: { kind, ids, ownerUid } }));
   }
 
   /* ---------- sincronização: descobre novos, badge, toast, re-render ---------- */
@@ -478,14 +513,13 @@
       const changedKeys = new Set(changed.map((n) => n.key));
       store.seenNotices = store.seenNotices.filter((k) => !changedKeys.has(k) && (known.has(k) || items.some((n) => n.key === k)));
       if (firstSync) {
-        // 1ª base neste aparelho: semeia com as lidas da conta. Sem a
-        // central (enhancements), o que já existia entra como visto —
-        // 1º login não nasce com o sininho cheio de aviso antigo.
-        // Demonstração mantém os exemplos como novos.
+        // 1ª base neste aparelho: semeia só com as lidas confirmadas
+        // da conta (notice_reads). Nunca marca tudo como visto sem
+        // certeza — nem sem a central (enhancements): conta antiga em
+        // aparelho novo pode ter não lido de verdade. Quem decide o
+        // baseline (comunicado anterior à criação da conta) é a
+        // central; aqui, na dúvida, o não lido fica.
         seedSeenFromAccount();
-        if (!window.SF_NOTICES_UNREAD && !window.SF_AUTH_USER?.demo) {
-          store.seenNotices = [...new Set([...store.seenNotices, ...items.map((n) => n.key)])].slice(-MAX_IDS);
-        }
       }
     } else {
       const known = store.knownTrainings;

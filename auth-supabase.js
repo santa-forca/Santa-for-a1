@@ -40,6 +40,46 @@
   // Lido a cada uso: se supabase-config.js carregar depois deste arquivo,
   // a configuração ainda é enxergada.
   const config = () => window.SF_SUPABASE_CONFIG || {};
+
+  // Erros do Supabase Auth/PostgREST chegam em inglês e técnicos
+  // ("Invalid login credentials", "User already registered"...). A tela
+  // de entrada/cadastro só mostra pt-BR claro: traduz por código e por
+  // mensagem conhecida; o desconhecido vira orientação genérica, nunca
+  // o texto cru do servidor. O original fica no console para diagnóstico.
+  function translateAuthError(error, fallback) {
+    const code = String(error?.code || "").toLowerCase();
+    const message = String(error?.message || "");
+    const byCode = {
+      invalid_credentials: "E-mail ou senha inválidos, ou conta indisponível.",
+      email_not_confirmed: "Seu e-mail ainda não foi confirmado. Abra a mensagem de confirmação enviada para ele e toque no link; depois entre normalmente.",
+      user_already_exists: "Já existe uma conta com este e-mail. Entre com sua senha ou toque em \"Esqueci minha senha\".",
+      email_exists: "Já existe uma conta com este e-mail. Entre com sua senha ou toque em \"Esqueci minha senha\".",
+      weak_password: "A senha é fraca demais. Use pelo menos 8 caracteres, misturando letras e números.",
+      over_email_send_rate_limit: "Os envios de e-mail foram limitados temporariamente. Aguarde um pouco e tente de novo.",
+      over_request_rate_limit: "Muitas tentativas em pouco tempo. Aguarde um pouco e tente de novo.",
+      signup_disabled: "O cadastro de novas contas está temporariamente desativado. Fale com a administração do projeto.",
+      email_address_invalid: "O e-mail informado parece inválido. Confira e tente de novo.",
+      email_address_not_authorized: "Este e-mail não está autorizado para cadastro. Confira o endereço ou fale com a administração do projeto.",
+      validation_failed: "Confira os dados informados e tente de novo.",
+      user_banned: "Esta conta está bloqueada. Fale com a administração do projeto.",
+      same_password: "A nova senha precisa ser diferente da senha atual.",
+      session_not_found: "Sua sessão expirou. Entre novamente com e-mail e senha.",
+      refresh_token_not_found: "Sua sessão expirou. Entre novamente com e-mail e senha."
+    };
+    if (byCode[code]) return byCode[code];
+    if (/invalid login credentials/i.test(message)) return byCode.invalid_credentials;
+    if (/email not confirmed/i.test(message)) return byCode.email_not_confirmed;
+    if (/user already registered|already been registered/i.test(message)) return byCode.user_already_exists;
+    if (/password should be at least|password is too weak|weak password/i.test(message)) return byCode.weak_password;
+    if (/rate limit|too many requests|only request this after/i.test(message)) return byCode.over_email_send_rate_limit;
+    if (/signups? not allowed|signup.*disabled/i.test(message)) return byCode.signup_disabled;
+    if (/unable to validate email|invalid format|invalid email/i.test(message)) return byCode.email_address_invalid;
+    if (/failed to fetch|network|load failed|fetch failed/i.test(message)) {
+      return "Sem conexão com o servidor agora. Verifique a internet e tente de novo.";
+    }
+    console.warn("Erro de autenticação não traduzido:", code || message || error);
+    return fallback;
+  }
   let clientPromise = null;
   const configured = () => /^https:\/\//i.test(String(config().projectUrl || "").trim()) &&
     typeof config().publishableKey === "string" && config().publishableKey.trim().length > 10;
@@ -352,7 +392,22 @@
     if (signedOutMarkFor(account.id)) return null;
     const signature = signatureOf(account);
     currentAccount = account;
-    if (!account.offlineCached) cacheAccount(account);
+    if (!account.offlineCached) {
+      /* Rebaixamento ADM->atleta detectado contra o cache da abertura
+       * anterior (inclusive fechar/reabrir o app): marca persistida por
+       * UID para os módulos limparem fila/falhas/cache de ADM antes de
+       * qualquer flush/carga como atleta. Promoção limpa a marca. */
+      try {
+        const previous = cachedAccount(account.id);
+        const demotedKey = "sf-role-demoted:" + encodeURIComponent(String(account.id));
+        if (previous?.role === "admin" && account.role !== "admin") {
+          window.localStorage?.setItem(demotedKey, "1");
+        } else if (account.role === "admin") {
+          window.localStorage?.removeItem(demotedKey);
+        }
+      } catch { /* marcador dos módulos continua como segunda fonte */ }
+      cacheAccount(account);
+    }
     // Definidos antes do evento: quem ouve "sf:authenticated" (UI, carga
     // cloud, Realtime) já encontra SF_AUTH_USER.id/role corretos.
     window.SF_AUTH_USER = account;
@@ -647,13 +702,9 @@
         selectIndex += 1;
       }
       if (error) {
-        const parts = [
-          error.message,
-          error.code ? `Código: ${error.code}` : "",
-          error.details ? `Detalhes: ${error.details}` : "",
-          error.hint ? `Dica: ${error.hint}` : ""
-        ].filter(Boolean);
-        throw new Error(`Falha ao consultar public.profiles: ${parts.join(" | ")}`);
+        console.warn("Falha ao consultar o perfil da conta:", error?.message || error);
+        throw new Error(translateAuthError(error,
+          "Não foi possível consultar seu perfil agora. Verifique a conexão e tente entrar de novo."));
       }
       if (data) {
         const role = normalizeRole(data.role);
@@ -707,7 +758,7 @@
           // Credencial recusada não encerra sessão nenhuma: a sessão de
           // recuperação (se houver) continua ativa e vinculada ao gate.
           restoreRecoverySnapshot();
-          throw new Error("E-mail ou senha inválidos, ou conta indisponível.");
+          throw new Error(translateAuthError(error, "E-mail ou senha inválidos, ou conta indisponível."));
         }
         try {
           const profile = await profileFor(client, data.user);
@@ -826,11 +877,8 @@
     }
     const { data, error } = result;
     if (error) {
-      const message = String(error.message || "");
-      if (/rate limit|too many requests/i.test(message)) {
-        throw new Error("Os envios de e-mail foram limitados temporariamente. Aguarde um pouco e tente de novo.");
-      }
-      throw new Error(error.message || "Não foi possível criar a conta.");
+      throw new Error(translateAuthError(error,
+        "Não foi possível criar a conta agora. Confira os dados, verifique a conexão e tente de novo."));
     }
     // Sem confirmação de e-mail, o cadastro já cria sessão e substitui a
     // anterior: a conta publicada antiga não pode continuar valendo.
@@ -851,7 +899,7 @@
     const redirectTo = authRedirectUrl();
     const options = redirectTo ? { redirectTo } : {};
     const { error } = await client.auth.resetPasswordForEmail(cleanEmail, options);
-    if (error) throw new Error(error.message || "Não foi possível enviar o e-mail de recuperação.");
+    if (error) throw new Error(translateAuthError(error, "Não foi possível enviar o e-mail de recuperação. Verifique a conexão e tente de novo."));
     return true;
   }
 
@@ -917,7 +965,7 @@
       }
       const { error } = await client.auth.updateUser({ password });
       if (error) {
-        throw new Error((error.message || "Não foi possível atualizar a senha.") +
+        throw new Error(translateAuthError(error, "Não foi possível atualizar a senha.") +
           " Você pode corrigir e tentar de novo sem recarregar a página.");
       }
       // Senha trocada: a sessão do link morre aqui e o próximo acesso exige

@@ -483,6 +483,18 @@
     var $ = function (nome) { return el.querySelector('[data-sfpq="' + nome + '"]'); };
     var video = $("video");
 
+    /* A tela só pode manter a câmera ligada enquanto é a página ativa.
+     * Sem página ancestral (montagem isolada/teste), considera visível;
+     * quem desmonta de verdade ao sair é o host (sf-novidades), isto é
+     * a rede de segurança para qualquer caminho que esconda a página
+     * sem chamar o cleanup (barra inferior, voltar, troca de conta). */
+    function telaVisivel() {
+      try {
+        var pagina = el && typeof el.closest === "function" ? el.closest(".page") : null;
+        return !pagina || !pagina.classList || pagina.classList.contains("active");
+      } catch (e) { return true; }
+    }
+
     function status(msg) { var s = $("status"); if (s) s.textContent = msg || ""; }
 
     function renderEventos() {
@@ -680,9 +692,9 @@
         atualizarBotoes();
         /* Leitura automática contínua: retoma sozinha após mostrar o
          * resultado, sem o ADM tocar em nada. */
-        if (stream && !destruido && !contaTrocada) {
+        if (stream && !destruido && !contaTrocada && telaVisivel()) {
           setTimeout(function () {
-            if (stream && !destruido && !registrando) iniciarLeitura();
+            if (stream && !destruido && !registrando && telaVisivel()) iniciarLeitura();
           }, 1600);
         }
       }
@@ -761,7 +773,10 @@
         }
       }
       stream = novoStream;
-      if (destruido || contaTrocada) { abrindoCamera = false; pararCamera(); return; }
+      /* Saiu da tela (barra inferior/voltar/troca de conta) enquanto a
+       * câmera ligava: o stream que acabou de nascer morre aqui, não
+       * fica ligado atrás de outra página. */
+      if (destruido || contaTrocada || !telaVisivel()) { abrindoCamera = false; pararCamera(); return; }
       if (!stream) {
         abrindoCamera = false;
         cameraErro = true;
@@ -797,7 +812,7 @@
         }
       }
       abrindoCamera = false;
-      if (destruido || contaTrocada) { pararCamera(); return; }
+      if (destruido || contaTrocada || !telaVisivel()) { pararCamera(); return; }
       if (!tocando) {
         pararCamera();
         cameraErro = true;
@@ -838,6 +853,7 @@
 
     function iniciarLeitura() {
       if (!stream || destruido) return;
+      if (!telaVisivel()) { pararCamera(); return; }
       lendo = true;
       status(eventoSel
         ? "Procurando o QR da carteirinha…"
@@ -873,6 +889,7 @@
 
     async function lerFrame() {
       if (destruido || !lendo || !stream) return;
+      if (!telaVisivel()) { pararCamera(); return; }
       var texto = null;
       try {
         if (video.readyState >= 2 && video.videoWidth > 0) {
@@ -1037,10 +1054,14 @@
       window.removeEventListener("sf:cloud-loaded", aoAtualizarAgenda);
     }
     /* Rede de segurança para quem limpar o innerHTML sem chamar o
-     * cleanup: o <video> some do documento e a câmera para. */
+     * cleanup: o <video> some do documento e a câmera para. Também
+     * cobre sair da página sem desmontar (barra inferior, voltar,
+     * troca de conta sem evento): página não ativa, câmera desligada
+     * em até um ciclo do vigia — o host normalmente desmonta antes. */
     vigia = setInterval(function () {
       if (!el.isConnected || (video && !video.isConnected)) { destruir(); return; }
       aoTrocarConta();
+      if ((stream || abrindoCamera) && !telaVisivel()) pararCamera();
     }, 600);
     if (vigia && typeof vigia.unref === "function") vigia.unref();
 

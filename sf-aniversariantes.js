@@ -233,11 +233,35 @@
     document.head.append(style);
   }
 
-  // "Hoje" pelo relógio do servidor quando a camada de dados o expõe
-  // (mesmo padrão de sf-avisos-ui/enhancements), senão o do aparelho.
+  // "Hoje" é o dia em America/Fortaleza (fuso do projeto), pelo relógio
+  // do servidor quando a camada de dados o expõe, senão o do aparelho:
+  // aniversário não entra/sai na virada do fuso do celular. O retorno é
+  // uma Date de meia-noite local com ano/mês/dia de Fortaleza, para o
+  // núcleo puro (proximoAniversario/prepararLista) seguir igual.
+  const SF_TZ = "America/Fortaleza";
+  let sfTzFmt = null;
+  function fortalezaParts(ms) {
+    const d = new Date(ms);
+    try {
+      sfTzFmt = sfTzFmt || new Intl.DateTimeFormat("en-US", {
+        timeZone: SF_TZ, year: "numeric", month: "2-digit", day: "2-digit",
+        hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23"
+      });
+      const out = {};
+      for (const part of sfTzFmt.formatToParts(d)) {
+        if (part.type !== "literal") out[part.type] = Number(part.value);
+      }
+      if ([out.year, out.month, out.day].every(Number.isFinite)) return out;
+    } catch { /* WebView sem o fuso: cai para o relógio do aparelho */ }
+    return { year: d.getFullYear(), month: d.getMonth() + 1, day: d.getDate(),
+      hour: d.getHours(), minute: d.getMinutes(), second: d.getSeconds() };
+  }
   function hojeLocal() {
-    try { return soData(new Date(root.SF_SERVER_NOW_MS?.() ?? Date.now())); }
-    catch { return soData(new Date()); }
+    let ms;
+    try { ms = root.SF_SERVER_NOW_MS?.() ?? Date.now(); }
+    catch { ms = Date.now(); }
+    const p = fortalezaParts(ms);
+    return new Date(p.year, p.month - 1, p.day);
   }
 
   /* Geração do aviso do dia, deduplicada por conta/dia nesta sessão.
@@ -251,6 +275,23 @@
     return data;
   }, hojeLocal);
   let ultimoCtx = null;
+
+  // Virada do dia com o app aberto: se já conhecemos o contexto (hook de
+  // login ou tela aberta), gera o aviso do novo dia sem esperar reabrir
+  // o app. Dedupe por conta/dia aqui + trava no servidor: sem duplicar.
+  let ultimoDiaAviso = chaveData(hojeLocal());
+  function verificarViradaAviso() {
+    const dia = chaveData(hojeLocal());
+    if (dia === ultimoDiaAviso) return;
+    ultimoDiaAviso = dia;
+    if (ultimoCtx) gerarAvisos(ultimoCtx);
+  }
+  if (typeof document !== "undefined") {
+    setInterval(verificarViradaAviso, 60000)?.unref?.();
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) verificarViradaAviso();
+    });
+  }
 
   async function gerarAvisos(ctx) {
     if (!ctx || ctx.isDemo?.()) return { gerado: false, motivo: "demo" };
@@ -287,6 +328,8 @@
     let erro = "";
     let carregando = true;
     let destruido = false;
+    let ultimoDia = chaveData(hojeLocal());
+    let recarregandoVirada = false;
 
     const avatar = (item) => item.foto
       ? `<img class="sf-aniv-foto" src="${esc(item.foto)}" alt="Foto de ${esc(item.nome)}" loading="lazy">`
@@ -361,39 +404,69 @@
         b.addEventListener("click", () => carregar(true)));
     }
 
-    async function carregar(forcarAviso) {
-      carregando = true; erro = ""; render();
+    async function carregar(forcarAviso, opcoes = {}) {
+      // Recarga automática da virada não apaga a lista que já está na
+      // tela: se falhar, mantém as linhas e só redesenha com o novo
+      // "hoje" (diasAte/hoje atualizam; tenta de novo no próximo minuto).
+      const automatico = !!opcoes.automatico && rows !== null;
+      if (!automatico) { carregando = true; erro = ""; render(); }
       if (demo) { // somente leitura, sem rede
         rows = exemplosDemo(hojeLocal());
-        carregando = false; render(); return;
+        carregando = false; ultimoDia = chaveData(hojeLocal()); render(); return true;
       }
       try {
         const client = await ctx.client();
         if (!client?.rpc) {
+          if (automatico) { render(); return false; }
           erro = "Entre com a sua conta para ver os aniversariantes da equipe.";
-          carregando = false; render(); return;
+          carregando = false; render(); return false;
         }
         meuId = (await ctx.athleteId().catch(() => null)) || null;
         const { data, error } = await client.rpc("sf_aniversariantes");
         if (error) throw error;
         rows = Array.isArray(data) ? data : [];
-        carregando = false; render();
+        carregando = false; ultimoDia = chaveData(hojeLocal()); render();
         // Aviso do dia no sininho: idempotente no servidor, deduplicado
         // nesta sessão; não bloqueia nem quebra a lista se falhar. Se a
         // chamada anterior falhou, "Atualizar" tenta de novo (falha não
         // marca como feito no dedupe).
         void forcarAviso;
         gerarAvisos(ctx);
+        return true;
       } catch (e) {
         console.warn("Santa Força: falha ao carregar aniversariantes", e?.message || e);
+        if (automatico) { render(); return false; }
         erro = "Não foi possível carregar os aniversariantes agora. Verifique a conexão e tente de novo.";
         carregando = false; render();
+        return false;
       }
+    }
+
+    // Tela aberta na virada do dia (Fortaleza): recarrega a lista (idade
+    // que completa e "hoje" mudam) e gera o aviso do novo dia.
+    async function verificarVirada() {
+      if (destruido || recarregandoVirada) return;
+      if (chaveData(hojeLocal()) === ultimoDia) return;
+      recarregandoVirada = true;
+      try { await carregar(false, { automatico: true }); }
+      finally { recarregandoVirada = false; }
+    }
+    const viradaTimer = setInterval(verificarVirada, 60000);
+    viradaTimer?.unref?.();
+    const aoVoltar = () => { if (!document.hidden) verificarVirada(); };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", aoVoltar);
     }
 
     render();
     carregar(false);
-    return () => { destruido = true; };
+    return () => {
+      destruido = true;
+      clearInterval(viradaTimer);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", aoVoltar);
+      }
+    };
   }
 
   root.SF_NOVIDADES = root.SF_NOVIDADES || [];
@@ -412,7 +485,8 @@
   root.SF_ANIVERSARIANTES = {
     gerarAvisos, montar,
     _core: { ehBissexto, diaCelebrado, proximoAniversario, prepararLista,
-      fotoSegura, iniciais, rotuloQuando, criarGeradorAvisos, exemplosDemo }
+      fotoSegura, iniciais, rotuloQuando, criarGeradorAvisos, exemplosDemo,
+      hojeLocal, fortalezaParts }
   };
   if (typeof module !== "undefined" && module.exports) {
     module.exports = root.SF_ANIVERSARIANTES;

@@ -500,5 +500,96 @@ async function clickAction(action,dataset={}){const b={dataset:{sfAction:action,
   assert.strictEqual((modulesSource.match(/cloudState\.userKey!==userKey/g)||[]).length,1,'reset de conta sem linha duplicada');
   console.log('16 limpezas OK');
 
+  // 17 placar RPC: total do servidor + timeout sem dobrar (UUID do toque)
+  const rpcCalls=[]; let rpcPointMode='ok', rpcExtraHome=0;
+  global.SF_DATA.rpc=async(fn,args)=>{
+    rpcCalls.push({fn,args:{...args}});
+    const g=tables.games[0];
+    if(fn==='sf_score_start'){
+      tables.game_score_events=[];
+      g.status='Ao vivo';g.live_base_home=g.home_score;g.live_base_away=g.away_score;
+      g.current_period=args.p_period;
+      return[{game_id:g.id,status:g.status,home_score:g.home_score,away_score:g.away_score,
+        current_period:g.current_period,live_base_home:g.live_base_home,live_base_away:g.live_base_away}];
+    }
+    if(fn==='sf_score_point'){
+      if(rpcPointMode==='timeout-before-record'){
+        rpcPointMode='ok';
+        const e=new Error('Tempo esgotado aguardando o servidor.');e.code='SF_TIMEOUT';throw e;
+      }
+      if(rpcExtraHome){ // ponto de outro aparelho chegou antes do nosso
+        tables.game_score_events.push({id:'99999999-9999-4999-8999-999999999991',game_id:g.id,side:'home',points:rpcExtraHome,period:args.p_period,recorded_by:U1});
+        g.home_score+=rpcExtraHome;rpcExtraHome=0;
+      }
+      const ex=tables.game_score_events.find(e=>e.id===args.p_event_id);
+      if(!ex){
+        tables.game_score_events.push({id:args.p_event_id,game_id:args.p_game_id,side:args.p_side,points:args.p_points,period:args.p_period,recorded_by:U1});
+        if(args.p_side==='home')g.home_score+=args.p_points;else g.away_score+=args.p_points;
+      }
+      if(rpcPointMode==='timeout-after-record'){ // gravou, resposta se perdeu
+        rpcPointMode='ok';
+        const e=new Error('Tempo esgotado aguardando o servidor.');e.code='SF_TIMEOUT';throw e;
+      }
+      return[{event_id:args.p_event_id,game_id:g.id,status:g.status,home_score:g.home_score,
+        away_score:g.away_score,current_period:g.current_period,duplicated:!!ex}];
+    }
+    if(fn==='sf_score_finish'){
+      g.status='Encerrada';
+      return[{game_id:g.id,status:g.status,home_score:g.home_score,away_score:g.away_score,current_period:g.current_period}];
+    }
+    throw new Error('rpc inesperada '+fn);
+  };
+  assert.strictEqual(tables.games[0].status,'Encerrada','pré-condição 17: jogo encerrado 5x2');
+  await submit('live-start',{gameId:G1,period:'1º quarto'});
+  assert.strictEqual(tables.games[0].status,'Ao vivo','RPC start reabriu o placar');
+  window.sfModulesV21.render('live-score');
+  assert(content('live-score').includes('<strong id="sfHomeScore">5</strong>'),'base da RPC na tela (5)');
+  // total devolvido pela RPC manda: outro aparelho +3, nosso toque +2 => 10, não 7
+  rpcExtraHome=3;
+  await clickAction('score-home',{points:'2'});
+  window.sfModulesV21.render('live-score');
+  assert(content('live-score').includes('<strong id="sfHomeScore">10</strong>'),'tela usa total da RPC (10), não soma local (7)');
+  // timeout DEPOIS de gravar: ponto vai para a fila com o mesmo UUID
+  rpcPointMode='timeout-after-record';
+  await clickAction('score-away',{points:'2'});
+  const timeoutCall=rpcCalls[rpcCalls.length-1];
+  assert.strictEqual(timeoutCall.fn,'sf_score_point');
+  const fila17=JSON.parse(store.get(pendingStoreKey)||'[]');
+  assert(fila17.some(op=>op.table==='game_score_events'&&op.row.id===timeoutCall.args.p_event_id),
+    'ponto sem confirmação guardado na fila com o UUID do toque');
+  assert(toasts.some(t=>t.includes('sem confirmação do servidor')&&t.includes('sem dobrar')),
+    'aviso honesto de ponto sem confirmação');
+  window.sfModulesV21.render('live-score');
+  assert(content('live-score').includes('<strong id="sfAwayScore">4</strong>'),'ponto pendente aparece na tela (4)');
+  // próximo toque sincroniza o pendente antes: não dobra o ponto do timeout
+  await clickAction('score-home',{points:'1'});
+  assert.strictEqual(tables.game_score_events.filter(e=>e.id===timeoutCall.args.p_event_id).length,1,
+    'ponto do timeout entrou uma vez só no servidor');
+  assert.strictEqual(window.SF_MODULES_CLOUD.pending(),0,'fila esvaziou após sincronizar');
+  window.sfModulesV21.render('live-score');
+  assert(content('live-score').includes('<strong id="sfHomeScore">11</strong>'),'placar 11 após sincronizar');
+  assert(content('live-score').includes('<strong id="sfAwayScore">4</strong>'),'visitante segue 4 (sem dobrar)');
+  // timeout ANTES de gravar: fila aplica depois, uma vez, com o mesmo UUID
+  rpcPointMode='timeout-before-record';
+  await clickAction('score-away',{points:'3'});
+  const timeoutCall2=rpcCalls[rpcCalls.length-1];
+  assert(!tables.game_score_events.some(e=>e.id===timeoutCall2.args.p_event_id),
+    'timeout antes de gravar: ponto ainda não está no servidor');
+  await clickAction('score-home',{points:'1'});
+  assert.strictEqual(tables.game_score_events.filter(e=>e.id===timeoutCall2.args.p_event_id).length,1,
+    'ponto da fila aplicado uma vez só, mesmo UUID');
+  assert.strictEqual(window.SF_MODULES_CLOUD.pending(),0,'fila esvaziou de novo');
+  window.sfModulesV21.render('live-score');
+  assert(content('live-score').includes('<strong id="sfHomeScore">12</strong>'),'placar final na tela 12');
+  assert(content('live-score').includes('<strong id="sfAwayScore">7</strong>'),'visitante final na tela 7');
+  // finalizar usa o total da RPC
+  const b17={dataset:{sfAction:'finish-live'}};
+  const ev17={target:{closest:sel=>b17},preventDefault(){},stopPropagation(){}};
+  for(const l of winListeners.click||[])if(l.cap)await l.fn(ev17);
+  await sleep(30);
+  assert.strictEqual(tables.games[0].status,'Encerrada','finalizado via RPC');
+  assert.strictEqual(tables.games[0].home_score,12);assert.strictEqual(tables.games[0].away_score,7);
+  console.log('17 placar RPC idempotente + total do servidor OK');
+
   console.log('\nTODOS OS TESTES PASSARAM');
 })().catch(e=>{console.error('FALHOU:',e);process.exit(1)});

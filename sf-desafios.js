@@ -184,9 +184,28 @@
   /* ---------------- acesso aos dados ---------------- */
   let ultimoCtx = null; // p/ SF_DESAFIOS_SELOS reaproveitar o cliente do montar
 
+  // Nenhuma operacao fica pendurada para sempre: sem resposta em 15s,
+  // erro honesto (a gravacao pode ter chegado; conferir antes de repetir
+  // — cadastro/progresso tem protecao contra duplicar no retry).
+  const TIMEOUT_MS = 15000;
+  function comTimeout(promise, ms = TIMEOUT_MS) {
+    if (typeof setTimeout !== 'function') return Promise.resolve(promise);
+    let timer = null;
+    return Promise.race([
+      Promise.resolve(promise),
+      new Promise((_, rej) => {
+        timer = setTimeout(() => {
+          const e = new Error('O servidor demorou demais para responder. Confira a conexão e a tela antes de repetir: nada foi dado como salvo.');
+          e.code = 'SF_TIMEOUT';
+          rej(e);
+        }, ms);
+        timer?.unref?.();
+      })
+    ]).finally(() => clearTimeout(timer));
+  }
   async function obterCliente(ctx) {
-    if (ctx?.client) { try { return await ctx.client(); } catch { return null; } }
-    try { return root.SF_AUTH?.getClient ? await root.SF_AUTH.getClient() : null; } catch { return null; }
+    if (ctx?.client) { try { return await comTimeout(ctx.client(), 10000); } catch { return null; } }
+    try { return root.SF_AUTH?.getClient ? await comTimeout(root.SF_AUTH.getClient(), 10000) : null; } catch { return null; }
   }
   const ehDemo = ctx => {
     try { if (ctx?.isDemo) return !!ctx.isDemo(); } catch { /* segue */ }
@@ -203,16 +222,27 @@
     if (cod === '42P01' || cod === 'PGRST205' || /sf_challenges|sf_challenge_progress/.test(msg) && /does not exist|not find|schema cache/i.test(msg)) {
       return 'Os desafios ainda não foram ativados no servidor. Avise a administração.';
     }
+    if (cod === 'SF_TIMEOUT') return msg;
     if (cod === '42501' || /row-level security|permission denied/i.test(msg)) {
       return 'Sem permissão para esta ação na sua conta. Nada foi salvo.';
     }
     return 'Não foi possível concluir agora. Confira a conexão e tente de novo; nada foi salvo.';
   }
   async function executar(query) {
-    const { data, error } = await query;
-    if (error) throw new Error(erroAmigavel(error));
+    const { data, error } = await comTimeout(query);
+    if (error) {
+      const e = new Error(erroAmigavel(error));
+      e.code = error.code || ''; // ex.: 23505 (conflito) p/ retentativa idempotente
+      e.cause = error;
+      throw e;
+    }
     return data;
   }
+  const novoUuid = () => {
+    try { if (root.crypto?.randomUUID) return root.crypto.randomUUID(); } catch { /* fallback abaixo */ }
+    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,
+      c => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16); });
+  };
 
   async function carregar(ctx) {
     if (ehDemo(ctx)) {
@@ -223,7 +253,7 @@
     if (!client) throw new Error('Conexão com a conta indisponível. Reabra o aplicativo e tente de novo.');
     const admin = ehAdmin(ctx);
     let meuAtletaId = null;
-    try { meuAtletaId = ctx?.athleteId ? await ctx.athleteId() : (root.SF_AUTH_USER?.athleteId || null); } catch { meuAtletaId = null; }
+    try { meuAtletaId = ctx?.athleteId ? await comTimeout(ctx.athleteId(), 10000) : (root.SF_AUTH_USER?.athleteId || null); } catch { meuAtletaId = null; }
 
     let qDesafios = client.from('sf_challenges')
       .select('id,title,description,goal,unit,ends_at,active,created_by,created_at,updated_at')
@@ -472,64 +502,229 @@
     return h + '</div>';
   }
 
-  /* ---------------- montar ---------------- */
+  /* ---------------- montar ----------------
+   * Um controlador por elemento (WeakMap): abrir/fechar/reabrir a tela
+   * no MESMO elemento não soma listeners nem cria estado paralelo —
+   * sem isso, cada remontagem empilhava um click/submit e um toque
+   * registrava progresso/cadastrava desafio várias vezes (cada
+   * closure com seu próprio busy). Remontar só troca o ctx (conta
+   * pode ter mudado), limpa edição/expansão se nada estiver gravando
+   * e recarrega; busy e o UUID do rascunho de cadastro sobrevivem. */
+  const montagens = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
   async function montar(el, ctx) {
     ultimoCtx = ctx || ultimoCtx;
     garantirCSS();
-    const esc = ctx?.esc || escPadrao;
-    const toast = m => { try { (ctx?.toast || root.toast)?.(m); } catch { /* sem toast */ } };
+    let ctrl = (montagens && el && (typeof el === 'object' || typeof el === 'function'))
+      ? montagens.get(el) : null;
+    if (ctrl) {
+      // Rascunho de cadastro é da conta que o começou: trocou a conta,
+      // o UUID pendente não é reusado pela conta nova.
+      try {
+        const uidAtual = ctx?.user?.()?.id;
+        if (ctrl.draftId && ctrl.draftOwner && uidAtual &&
+            String(uidAtual) !== String(ctrl.draftOwner)) ctrl.draftId = null;
+      } catch { /* sem usuário no ctx: mantém */ }
+      ctrl.ctx = ctx || ctrl.ctx;
+      if (!ctrl.st.busy) { ctrl.st.editing = null; ctrl.st.expandedId = null; }
+      await ctrl.recarregar();
+      return;
+    }
+    ctrl = {
+      ctx,
+      st: { loading: true, busy: false, editing: null, expandedId: null, hoje: hojeISO() },
+      generation: 0,
+      draftId: null, // UUID estável do cadastro em andamento (retry sem duplicar)
+      recarregar: null
+    };
+    if (montagens && el && (typeof el === 'object' || typeof el === 'function')) {
+      montagens.set(el, ctrl);
+    }
+    const st = ctrl.st;
+    // Texto digitado nao some em erro/redesenho: snapshot por
+    // formulario+campo, restaurado apos cada desenhar enquanto a acao
+    // nao confirmar sucesso (sucesso limpa: formulario volta limpo).
+    let rascunho = null;
+    const capturarRascunho = () => {
+      const snap = {};
+      try {
+        el.querySelectorAll?.('form[data-sfd-form]').forEach(form => {
+          const chave = `${form.dataset?.sfdForm || ''}:${form.dataset?.id || ''}:${form.dataset?.desafio || ''}`;
+          snap[chave] = {};
+          (form.elements || []).forEach?.(campo => {
+            if (!campo.name) return;
+            snap[chave][campo.name] = campo.type === 'checkbox' ? !!campo.checked : campo.value;
+          });
+        });
+      } catch { /* DOM de teste/sem querySelectorAll: sem snapshot */ }
+      return Object.keys(snap).length ? snap : null;
+    };
+    const restaurarRascunho = () => {
+      if (!rascunho) return;
+      try {
+        el.querySelectorAll?.('form[data-sfd-form]').forEach(form => {
+          const chave = `${form.dataset?.sfdForm || ''}:${form.dataset?.id || ''}:${form.dataset?.desafio || ''}`;
+          const valores = rascunho[chave];
+          if (!valores) return;
+          (form.elements || []).forEach?.(campo => {
+            if (!campo.name || !(campo.name in valores)) return;
+            if (campo.type === 'checkbox') campo.checked = !!valores[campo.name];
+            else campo.value = valores[campo.name];
+          });
+        });
+      } catch { /* idem */ }
+    };
+    const desenhar = () => { el.innerHTML = renderHTML(st, ctrl.ctx?.esc || escPadrao); restaurarRascunho(); };
+    const toast = m => { try { (ctrl.ctx?.toast || root.toast)?.(m); } catch { /* sem toast */ } };
     const confirmar = async msg => {
-      if (ctx?.confirm) { try { return !!(await ctx.confirm(msg)); } catch { return false; } }
+      if (ctrl.ctx?.confirm) { try { return !!(await ctrl.ctx.confirm(msg)); } catch { return false; } }
       if (typeof root.sfConfirm === 'function') { try { return !!(await root.sfConfirm(msg)); } catch { return false; } }
       return false; // sem confirmação disponível, não faz ação destrutiva
     };
-    const st = { loading: true, busy: false, editing: null, expandedId: null, hoje: hojeISO() };
-    const desenhar = () => { el.innerHTML = renderHTML(st, esc); };
 
     async function recarregar() {
+      const gen = ++ctrl.generation;
+      const dono = donoCapturado();
       st.loading = true; st.error = null; desenhar();
       try {
-        Object.assign(st, await carregar(ctx), { loading: false, hoje: hojeISO() });
+        const dados = await carregar(ctrl.ctx);
+        if (gen !== ctrl.generation) return; // remontagem mais nova manda na tela
+        if (!mesmoDono(dono)) { await recarregar(); return; } // lote da conta anterior: descarta e carrega da atual
+        Object.assign(st, dados, { loading: false, hoje: hojeISO() });
       } catch (e) {
+        if (gen !== ctrl.generation) return;
+        if (!mesmoDono(dono)) { await recarregar(); return; }
         st.loading = false; st.error = e.message || 'Não foi possível carregar os desafios.';
       }
       desenhar();
     }
+    ctrl.recarregar = recarregar;
 
     async function acao(fn) {
       if (st.busy) return;
+      if (st.loading) { toast('Aguarde os desafios carregarem antes de gravar.'); return; }
+      rascunho = capturarRascunho();
       st.busy = true; desenhar();
-      try { await fn(); }
+      try { await fn(); rascunho = null; }
       catch (e) { toast(e.message || 'Não foi possível concluir. Nada foi salvo.'); }
       finally { st.busy = false; desenhar(); }
     }
     const cliente = async () => {
-      const c = st.client || await obterCliente(ctx);
+      // Sempre pelo ctx atual: cliente guardado de uma montagem
+      // anterior poderia ser da conta anterior.
+      const c = await obterCliente(ctrl.ctx);
       if (!c) throw new Error('Conexão com a conta indisponível. Nada foi salvo.');
       return c;
     };
     const desafioPorId = id => (st.desafios || []).find(d => String(d.id) === String(id));
+    /* Dono original da acao: uid + papel capturados no clique/envio.
+     * Troca de conta ou rebaixamento no meio (confirmacao, cliente,
+     * leitura) aborta antes de qualquer escrita sob a sessao nova. */
+    const donoCapturado = () => {
+      let uid = '';
+      try { uid = String(ctrl.ctx?.user?.()?.id || root.SF_AUTH_USER?.id || ''); } catch { uid = ''; }
+      let admin = false;
+      try { admin = !!(ctrl.ctx?.isAdmin ? ctrl.ctx.isAdmin() : root.SF_AUTH_USER?.role === 'admin'); } catch { admin = false; }
+      return { uid, admin, chave: uid + '|' + (admin ? 'admin' : 'atleta') };
+    };
+    const exigirMesmoDono = dono => {
+      if (dono && donoCapturado().chave !== dono.chave) {
+        throw new Error('A conta mudou (ou perdeu a permissão) antes de concluir. Nada foi salvo; confira a tela e tente de novo com a conta atual.');
+      }
+    };
+    const mesmoDono = dono => !dono || donoCapturado().chave === dono.chave;
+    /* Sucesso só com linha afetada confirmada (.select() após a
+     * escrita): UPDATE/DELETE filtrado pela RLS ou id já apagado
+     * devolve 0 linhas SEM erro — anunciar sucesso aí seria mentira. */
+    async function exigirUmaLinha(rows, mensagem) {
+      if (!Array.isArray(rows) || rows.length !== 1) {
+        await recarregar();
+        throw new Error(mensagem);
+      }
+      return rows[0];
+    }
 
     async function registrar(desafioId, modo, valor) {
+      const dono = donoCapturado();
+      const meuAtletaId = st.meuAtletaId;
       if (st.demo) { toast('Demonstração somente leitura: nada é registrado.'); return; }
-      const d = desafioPorId(desafioId);
-      if (!d) throw new Error('Desafio não encontrado. Recarregue a tela.');
+      const daTela = desafioPorId(desafioId);
+      if (!daTela) throw new Error('Desafio não encontrado. Recarregue a tela.');
       if (st.isAdmin) throw new Error('O registro de progresso é do atleta; a administração cria, acompanha e pode desfazer conclusões.');
       if (!st.meuAtletaId) throw new Error('Sua conta ainda não está vinculada a uma ficha de atleta.');
-      const atual = (st.progressos || []).find(p => String(p.challenge_id) === String(d.id) &&
-        String(p.athlete_id) === String(st.meuAtletaId));
-      const calc = calcularProgresso({ desafio: d, atual, modo, valor, hoje: hojeISO() });
-      if (calc.erro) throw new Error(calc.erro);
+      const atualTela = (st.progressos || []).find(p => String(p.challenge_id) === String(daTela.id) &&
+        String(p.athlete_id) === String(st.meuAtletaId)) || null;
       const c = await cliente();
-      await executar(c.from('sf_challenge_progress').upsert({
-        challenge_id: d.id, athlete_id: st.meuAtletaId,
-        progress: calc.progress, completed_at: calc.completed_at,
-        updated_at: new Date().toISOString()
-      }, { onConflict: 'challenge_id,athlete_id' }));
-      toast(calc.concluiuAgora
-        ? `Parabéns! Você concluiu "${d.title}" e ganhou o selo de conquista.`
-        : `Progresso registrado: ${fmtNum(calc.progress)} de ${fmtNum(d.goal)} ${d.unit}.`);
+      exigirMesmoDono(dono);
+      /* Sem perder incremento simultâneo (só no cliente): relê
+       * desafio+progresso frescos e grava com compare-and-swap
+       * (UPDATE ... WHERE id AND progress = valor lido AND
+       * completed_at IS NULL, conferindo a linha devolvida). Se
+       * outro aparelho gravou entre a leitura e a escrita, o UPDATE
+       * afeta 0 linhas e o "somar" relê e soma sobre o total novo —
+       * nenhum incremento é sobrescrito. Primeiro registro usa
+       * INSERT: conflito na unique (challenge_id, athlete_id) cai no
+       * mesmo laço. "Definir total" NÃO sobrescreve mudança alheia:
+       * se o total fresco difere do da tela, para e pede conferência. */
+      for (let tentativa = 0; tentativa < 5; tentativa++) {
+        const desafiosFrescos = await executar(c.from('sf_challenges')
+          .select('id,title,description,goal,unit,ends_at,active').eq('id', desafioId));
+        const d = desafiosFrescos?.[0];
+        if (!d) {
+          await recarregar();
+          throw new Error('Este desafio não existe mais (pode ter sido excluído pela administração). Nada foi registrado.');
+        }
+        const progressosFrescos = await executar(c.from('sf_challenge_progress')
+          .select('id,challenge_id,athlete_id,progress,completed_at,updated_at')
+          .eq('challenge_id', d.id).eq('athlete_id', meuAtletaId));
+        const atual = progressosFrescos?.[0] || null;
+        if (modo === 'definir' && tentativa === 0) {
+          const progTela = atualTela ? (parseNumero(atualTela.progress) || 0) : 0;
+          const progFresco = atual ? (parseNumero(atual.progress) || 0) : 0;
+          if (progFresco !== progTela || !!atual?.completed_at !== !!atualTela?.completed_at) {
+            await recarregar();
+            throw new Error(`Seu progresso mudou em outro aparelho (agora ${fmtNum(progFresco)} de ${fmtNum(d.goal)} ${d.unit}). Confira a tela atualizada antes de definir o total; nada foi sobrescrito.`);
+          }
+        }
+        const calc = calcularProgresso({ desafio: d, atual, modo, valor, hoje: hojeISO() });
+        if (calc.erro) throw new Error(calc.erro);
+        exigirMesmoDono(dono); // troca na leitura: nao grava progresso sob sessao nova
+        const agora = new Date().toISOString();
+        let rows;
+        if (atual?.id) {
+          let q = c.from('sf_challenge_progress')
+            .update({ progress: calc.progress, completed_at: calc.completed_at, updated_at: agora })
+            .eq('id', atual.id).eq('progress', atual.progress);
+          if (!atual.completed_at && q.is) q = q.is('completed_at', null);
+          rows = await executar(q.select('id,progress,completed_at'));
+        } else {
+          try {
+            rows = await executar(c.from('sf_challenge_progress')
+              .insert({
+                challenge_id: d.id, athlete_id: meuAtletaId,
+                progress: calc.progress, completed_at: calc.completed_at, updated_at: agora
+              })
+              .select('id,progress,completed_at'));
+          } catch (e) {
+            if (e?.code !== '23505') throw e;
+            rows = []; // outro aparelho criou a linha agora: relê no laço
+          }
+        }
+        if (Array.isArray(rows) && rows.length === 1) {
+          const gravado = rows[0];
+          if (mesmoDono(dono)) toast(gravado.completed_at && !atual?.completed_at
+            ? `Parabéns! Você concluiu "${d.title}" e ganhou o selo de conquista.`
+            : `Progresso registrado: ${fmtNum(gravado.progress)} de ${fmtNum(d.goal)} ${d.unit}.`);
+          await recarregar();
+          return;
+        }
+        if (modo === 'definir') {
+          await recarregar();
+          throw new Error('Seu progresso mudou em outro aparelho enquanto você definia o total. Confira a tela atualizada; nada foi sobrescrito.');
+        }
+        // "somar" com 0 linhas/conflito: volta ao laço e soma sobre o fresco.
+      }
       await recarregar();
+      throw new Error('Seu progresso está sendo alterado ao mesmo tempo em outro aparelho e não foi possível confirmar agora. Confira o total na tela e tente de novo; nenhum incremento foi somado duas vezes.');
     }
 
     el.addEventListener?.('click', ev => {
@@ -540,28 +735,39 @@
       else if (sfd === 'somar') acao(() => registrar(id, 'somar', valor));
       else if (sfd === 'cancelar-edicao') { st.editing = null; desenhar(); }
       else if (sfd === 'participantes') {
+        rascunho = capturarRascunho();
         st.expandedId = String(st.expandedId) === String(id) ? null : id; desenhar();
       } else if (sfd === 'editar') {
         if (!st.isAdmin) return;
         st.editing = desafioPorId(id) || null; desenhar();
         el.querySelector?.('[data-sfd-form="desafio"]')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
       } else if (sfd === 'alternar') acao(async () => {
+        const dono = donoCapturado();
         if (!st.isAdmin) throw new Error('Somente a administração pode ativar ou desativar desafios.');
         const d = desafioPorId(id); if (!d) return;
         const c = await cliente();
-        await executar(c.from('sf_challenges')
-          .update({ active: !d.active, updated_at: new Date().toISOString() }).eq('id', d.id));
-        toast(d.active ? 'Desafio desativado: os atletas não veem mais.' : 'Desafio ativado para os atletas.');
+        exigirMesmoDono(dono);
+        const rows = await executar(c.from('sf_challenges')
+          .update({ active: !d.active, updated_at: new Date().toISOString() })
+          .eq('id', d.id).eq('active', d.active).select('id,active'));
+        await exigirUmaLinha(rows,
+          `O desafio não foi ${d.active ? 'desativado' : 'ativado'}: ele pode ter sido alterado ou excluído em outro aparelho, ou sua conta perdeu a permissão. A tela foi atualizada; confira antes de tentar de novo.`);
+        if (mesmoDono(dono)) toast(d.active ? 'Desafio desativado: os atletas não veem mais.' : 'Desafio ativado para os atletas.');
         await recarregar();
       });
       else if (sfd === 'excluir') acao(async () => {
+        const dono = donoCapturado();
         if (!st.isAdmin) throw new Error('Somente a administração pode excluir desafios.');
         const d = desafioPorId(id); if (!d) return;
         if (!await confirmar(`Excluir o desafio "${d.title}"? O progresso e os selos de todos os atletas neste desafio serão apagados junto.`)) return;
+        exigirMesmoDono(dono); // trocou na confirmacao: nada exclui
         const c = await cliente();
-        await executar(c.from('sf_challenges').delete().eq('id', d.id));
+        exigirMesmoDono(dono);
+        const rows = await executar(c.from('sf_challenges').delete().eq('id', d.id).select('id'));
+        await exigirUmaLinha(rows,
+          'O desafio não foi excluído: ele pode já ter sido excluído em outro aparelho, ou sua conta perdeu a permissão. A tela foi atualizada.');
         if (st.editing?.id === d.id) st.editing = null;
-        toast('Desafio excluído.');
+        if (mesmoDono(dono)) toast('Desafio excluído.');
         await recarregar();
       });
     });
@@ -577,36 +783,79 @@
       if (tipo === 'progresso') {
         acao(() => registrar(form.dataset.id, fd.modo === 'definir' ? 'definir' : 'somar', fd.valor));
       } else if (tipo === 'desafio') acao(async () => {
+        const dono = donoCapturado();
         if (st.demo) { toast('Demonstração somente leitura: nada é salvo.'); return; }
         if (!st.isAdmin) throw new Error('Somente a administração pode criar ou editar desafios.');
         const v = validarDesafio({ ...fd, active: fd.active === 'on' || fd.active === true });
         if (v.erro) throw new Error(v.erro);
         const c = await cliente();
+        exigirMesmoDono(dono);
         const agora = new Date().toISOString();
         if (st.editing) {
-          await executar(c.from('sf_challenges')
-            .update({ ...v.valor, updated_at: agora }).eq('id', st.editing.id));
-          toast('Desafio atualizado.');
+          let q = c.from('sf_challenges')
+            .update({ ...v.valor, updated_at: agora }).eq('id', st.editing.id);
+          // Não sobrescreve edição feita em outro aparelho depois que
+          // este formulário foi aberto.
+          if (st.editing.updated_at) q = q.eq('updated_at', st.editing.updated_at);
+          const rows = await executar(q.select('id'));
+          await exigirUmaLinha(rows,
+            'O desafio não foi atualizado: ele pode ter sido alterado ou excluído em outro aparelho, ou sua conta perdeu a permissão. A tela foi atualizada; abra a edição de novo para conferir.');
+          if (mesmoDono(dono)) toast('Desafio atualizado.');
         } else {
-          let uid = null;
-          try { uid = ctx?.user?.()?.id || root.SF_AUTH_USER?.id || null; } catch { uid = null; }
-          await executar(c.from('sf_challenges')
-            .insert({ ...v.valor, created_by: uid, updated_at: agora }));
-          toast('Desafio criado e já visível para os atletas.');
+          // UUID estável do cadastro: resposta perdida + retentativa
+          // reusa o mesmo id (conflito = já criado), nunca duplica.
+          const uid = dono.uid || null; // autoria do dono capturado no envio
+          if (ctrl.draftId && ctrl.draftOwner && String(ctrl.draftOwner) !== String(uid)) ctrl.draftId = null;
+          if (!ctrl.draftId) { ctrl.draftId = novoUuid(); ctrl.draftOwner = uid; }
+          const draftId = ctrl.draftId;
+          let jaExistia = null;
+          try {
+            const rows = await executar(c.from('sf_challenges')
+              .insert({ id: draftId, ...v.valor, created_by: uid, updated_at: agora })
+              .select('id'));
+            if (!Array.isArray(rows) || rows.length !== 1) {
+              throw new Error('O desafio não foi criado: o servidor não confirmou nenhuma linha gravada. Tente de novo; o mesmo identificador será reusado, sem duplicar.');
+            }
+          } catch (e) {
+            if (e?.code !== '23505') throw e;
+            const existentes = await executar(c.from('sf_challenges')
+              .select('id,title').eq('id', draftId));
+            if (!existentes?.length) throw e;
+            // Já existia com este UUID: foi a tentativa anterior cuja
+            // resposta se perdeu. Sucesso uma vez só, sem duplicar.
+            jaExistia = existentes[0];
+          }
+          ctrl.draftId = null; ctrl.draftOwner = null;
+          if (mesmoDono(dono)) toast(jaExistia && jaExistia.title !== v.valor.title
+            ? `Este desafio já tinha sido criado na tentativa anterior como "${jaExistia.title}" (a resposta se perdeu); ele não foi duplicado nem alterado. Edite se quiser mudar.`
+            : v.valor.active
+              ? 'Desafio criado e já visível para os atletas.'
+              : 'Desafio criado desativado: ative quando quiser mostrar aos atletas.');
         }
         st.editing = null;
         await recarregar();
       });
       else if (tipo === 'desfazer') acao(async () => {
+        const dono = donoCapturado();
         if (!st.isAdmin) throw new Error('Somente a administração pode desfazer uma conclusão.');
         const d = desafioPorId(form.dataset.desafio);
         const v = validarDesfazer({ desafio: d, valor: fd.valor });
         if (v.erro) throw new Error(v.erro);
         if (!await confirmar('Desfazer esta conclusão? O selo do atleta neste desafio será removido.')) return;
+        exigirMesmoDono(dono); // trocou na confirmacao: nada desfaz
+        const participante = (st.progressos || [])
+          .find(p => String(p.id) === String(form.dataset.id)) || null;
         const c = await cliente();
-        await executar(c.from('sf_challenge_progress')
-          .update({ ...v.valor, updated_at: new Date().toISOString() }).eq('id', form.dataset.id));
-        toast('Conclusão desfeita. O atleta pode registrar progresso de novo.');
+        exigirMesmoDono(dono);
+        let q = c.from('sf_challenge_progress')
+          .update({ ...v.valor, updated_at: new Date().toISOString() })
+          .eq('id', form.dataset.id);
+        if (q.not) q = q.not('completed_at', 'is', null);
+        if (participante) q = q.eq('progress', participante.progress);
+        const rows = await executar(q.select('id,progress,completed_at'));
+        await exigirUmaLinha(rows,
+          'A conclusão não foi desfeita: o progresso pode ter sido alterado ou desfeito em outro aparelho, ou sua conta perdeu a permissão. A tela foi atualizada; confira antes de tentar de novo.');
+        if (mesmoDono(dono)) toast('Conclusão desfeita. O atleta pode registrar progresso de novo.');
         await recarregar();
       });
     });
@@ -631,7 +880,7 @@
     _test: {
       parseNumero, fmtNum, hojeISO, dataValida, encerrado, vigente,
       validarDesafio, calcularProgresso, validarDesfazer, percentual,
-      selosDeLinhas, dadosDemo, renderHTML, carregar, erroAmigavel
+      selosDeLinhas, dadosDemo, renderHTML, carregar, erroAmigavel, comTimeout, executar
     }
   };
 })();

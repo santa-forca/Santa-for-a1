@@ -283,7 +283,7 @@
 
   function formatTrainingWhen(training) {
     const date = training.date
-      ? new Date(`${training.date}T12:00:00`).toLocaleDateString("pt-BR", { weekday: "short", day: "2-digit", month: "2-digit" })
+      ? new Date(`${training.date}T12:00:00Z`).toLocaleDateString("pt-BR", { weekday: "short", day: "2-digit", month: "2-digit", timeZone: SF_TZ })
       : "data a definir";
     return [date, training.time || null, training.place || null].filter(Boolean).join(" · ");
   }
@@ -293,10 +293,36 @@
   // toast ao abrir). Passou o dia, o aviso some sozinho no dia seguinte.
   // O registro do treino/jogo continua no calendário/histórico (chamada e
   // placar não são apagados); só o aviso do dia expira.
+  // "Hoje" é o dia em America/Fortaleza (fuso do projeto), não o do
+  // aparelho: atleta viajando ou com o celular em outro fuso não pode
+  // ver o treino/jogo de hoje entrar/sair na hora errada. O instante
+  // vem do relógio do servidor quando sincronizado.
+  const SF_TZ = "America/Fortaleza";
+  let sfTzFmt = null;
+  function fortalezaParts(ms) {
+    const d = new Date(ms);
+    try {
+      sfTzFmt = sfTzFmt || new Intl.DateTimeFormat("en-US", {
+        timeZone: SF_TZ, year: "numeric", month: "2-digit", day: "2-digit",
+        hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23"
+      });
+      const out = {};
+      for (const part of sfTzFmt.formatToParts(d)) {
+        if (part.type !== "literal") out[part.type] = Number(part.value);
+      }
+      if ([out.year, out.month, out.day].every(Number.isFinite)) return out;
+    } catch { /* WebView sem o fuso: cai para o relógio do aparelho */ }
+    return { year: d.getFullYear(), month: d.getMonth() + 1, day: d.getDate(),
+      hour: d.getHours(), minute: d.getMinutes(), second: d.getSeconds() };
+  }
+  function serverNowMs() {
+    try { return window.SF_SERVER_NOW_MS?.() ?? Date.now(); }
+    catch { return Date.now(); }
+  }
   function localToday() {
-    const d = new Date(window.SF_SERVER_NOW_MS?.() ?? Date.now());
+    const p = fortalezaParts(serverNowMs());
     const pad = (n) => String(n).padStart(2, "0");
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    return `${p.year}-${pad(p.month)}-${pad(p.day)}`;
   }
   function todayEvents() {
     const today = localToday();
@@ -530,7 +556,8 @@
       const inserted = payload?.eventType === "INSERT" && payload.new
         ? cloudGames.find(g => g.id === payload.new.id)
         : (payload && !isSilentRealtime(payload) ? cloudGames.find(g => !previousIds.has(g.id)) : null);
-      if (inserted) toast(`Novo jogo no calendário: Santa Força × ${inserted.opponent}${inserted.date ? ` · ${inserted.date}` : ""}`);
+      // Data do toast formatada em America/Fortaleza (nunca ISO crua).
+      if (inserted) toast(`Novo jogo no calendário: Santa Força × ${inserted.opponent}${inserted.date ? ` · ${formatTrainingWhen(inserted)}` : ""}`);
       else if (payload?.eventType === "UPDATE") toast("Calendário de jogos atualizado.");
     }
   }
@@ -597,7 +624,6 @@
       // Sem linha de configurações, o limite é DESCONHECIDO: não manter
       // um valor antigo fingindo que ele vale para esta sessão.
       delete window.SF_PROJECT_SETTINGS;
-    window.SF_LIST_TRUNCATED = {};
       return;
     }
     // Forma pública normalizada, consumida pela checagem de capacidade
@@ -681,13 +707,19 @@
   }
 
   function ageFromBirthDate(value) {
-    if (!value) return "";
-    const date = new Date(`${value}T12:00:00`);
-    if (Number.isNaN(date.getTime())) return "";
-    const now = new Date();
-    let age = now.getFullYear() - date.getFullYear();
-    const beforeBirthday = now.getMonth() < date.getMonth() ||
-      (now.getMonth() === date.getMonth() && now.getDate() < date.getDate());
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value || ""));
+    if (!m) return "";
+    const birth = { year: Number(m[1]), month: Number(m[2]), day: Number(m[3]) };
+    const leap = (y) => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+    const daysInMonth = [31, leap(birth.year) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    if (birth.month < 1 || birth.month > 12 || birth.day < 1 || birth.day > daysInMonth[birth.month - 1]) return "";
+    const today = fortalezaParts(serverNowMs());
+    let age = today.year - birth.year;
+    // 29/02 em ano não bissexto: celebrado em 28/02 (regra dos
+    // aniversariantes), então a idade vira em 28/02, não em 01/03.
+    const celebratedDay = birth.month === 2 && birth.day === 29 && !leap(today.year) ? 28 : birth.day;
+    const beforeBirthday = today.month < birth.month ||
+      (today.month === birth.month && today.day < celebratedDay);
     if (beforeBirthday) age -= 1;
     return age >= 0 && age <= 110 ? String(age) : "";
   }
@@ -741,7 +773,7 @@
   }
 
   function mapNotice(row) {
-    const date = row.published_at ? new Date(row.published_at).toLocaleDateString("pt-BR") : "";
+    const date = row.published_at ? new Date(row.published_at).toLocaleDateString("pt-BR", { timeZone: SF_TZ }) : "";
     return { id: row.id, title: row.title || "Comunicado", body: row.body || "", date, publishedAt: row.published_at || "" };
   }
 
@@ -792,7 +824,8 @@
       cloudRetryTimer = null;
       const account = window.SF_AUTH_USER;
       if (!account || account.demo || account.id !== accountId) return;
-      if (window.SF_CLOUD_READY) { cloudRetryDelay = 5000; return; }
+      const moduleError = MODULE_NAMES.some(name => window.SF_MODULE_STATUS[name]?.status === "error");
+      if (window.SF_CLOUD_READY && !moduleError) { cloudRetryDelay = 5000; return; }
       if (busy) { scheduleCloudRetry(accountId); return; }
       loadCloudState();
     }, delay);
@@ -947,8 +980,15 @@
         scheduleCloudRetry(loadUid);
         return;
       }
-      cancelCloudRetry(true);
-      if (truncatedTables().length) banner(`Dados sincronizados, mas estas listas passaram do limite de leitura e mostram só os registros mais recentes: ${truncatedTables().map(t => TRUNCATED_LABELS[t] || t).join(", ")}. Há registros mais antigos na nuvem.`, "error");
+      if (failedModules.length) {
+        // Carga parcial: parte confirmou, parte nao. Banner honesto e
+        // nova tentativa sozinha (backoff) ate completar — nunca
+        // "tudo sincronizado" com lista faltando.
+        banner(`Carga parcial: ${failedModules.map(name => MODULE_LABELS[name] || name).join(", ")} ainda não confirmou na nuvem. O que aparece pode estar incompleto; o aplicativo tenta de novo sozinho.`, "error");
+        scheduleCloudRetry(loadUid);
+      } else cancelCloudRetry(true);
+      if (failedModules.length) { /* banner de carga parcial acima */ }
+      else if (truncatedTables().length) banner(`Dados sincronizados, mas estas listas passaram do limite de leitura e mostram só os registros mais recentes: ${truncatedTables().map(t => TRUNCATED_LABELS[t] || t).join(", ")}. Há registros mais antigos na nuvem.`, "error");
       else banner(`Dados sincronizados. ${student ? (account.athleteId ? "Você está vendo sua ficha e frequência, além dos conteúdos compartilhados." : "Sua conta está ativa. Agenda, jogos e comunicados compartilhados estão disponíveis; a ficha e a frequência aparecerão quando houver identificação.") : "Tudo sincronizado."}`, "success");
       // Globais já atualizados ANTES do evento: quem escuta (sininho)
       // lê a lista desta carga, nunca a vazia da tentativa anterior.
@@ -991,10 +1031,11 @@
     if (!window.SF_CLOUD_READY) throw new Error("Os dados do projeto ainda não foram carregados. Aguarde a sincronização e tente novamente; nenhum dado foi enviado.");
     // Carga parcial não libera escrita sobre elenco/lista incompleta:
     // cada gravação exige o(s) módulo(s) dela confirmado(s) na nuvem.
-    const pending = modules.filter(name => window.SF_MODULE_STATUS[name]?.status !== "ready");
+    const pending = modules.filter(name => window.SF_MODULE_STATUS[name]?.status !== "ready" || window.SF_LIST_TRUNCATED?.[name]);
     if (pending.length) {
       throw new Error(`A carga de ${pending.map(name => MODULE_LABELS[name] || name).join(", ")} ainda não foi confirmada na nuvem (carga parcial). Aguarde a sincronização completa e tente de novo; nada foi enviado para não gravar sobre uma lista incompleta.`);
     }
+    return account; // dono capturado na origem p/ diario/cache pos-rede
   }
 
   // Idempotência de cadastro novo: o UUID nasce no cliente e fica no
@@ -1082,10 +1123,14 @@
   }
 
   async function saveAthlete(form) {
-    requireAdmin(["athletes"]);
+    const ownerUid = String(requireAdmin(["athletes"])?.id || "");
     const id = $("athleteId").value;
     const name = $("athleteName").value.trim();
     if (!name) throw new Error("Informe o nome do atleta.");
+    if (name.length > 100) throw new Error("O nome do atleta deve ter até 100 caracteres. Nada foi salvo.");
+    if (($("athletePosition")?.value || "").trim().length > 60) throw new Error("A posição deve ter até 60 caracteres. Nada foi salvo.");
+    if (($("athleteContact")?.value || "").trim().length > 60) throw new Error("O contato do responsável deve ter até 60 caracteres. Nada foi salvo.");
+    if (($("athleteNotes")?.value || "").trim().length > 1200) throw new Error("As observações devem ter até 1200 caracteres. Nada foi salvo.");
     const jerseyRaw = ($("athleteJerseyNumber")?.value || "").trim();
     if (jerseyRaw && !/^\d{1,3}$/.test(jerseyRaw)) {
       throw new Error("O número da camisa deve ser um número inteiro entre 0 e 999.");
@@ -1093,6 +1138,13 @@
     const birthDate = $("athleteAge")?.value || "";
     if (birthDate && !/^\d{4}-\d{2}-\d{2}$/.test(birthDate)) {
       throw new Error("A data de nascimento está em formato inválido. Selecione novamente a data.");
+    }
+    if (birthDate) {
+      const [by, bm, bd] = birthDate.split("-").map(Number);
+      const bDate = new Date(Date.UTC(by, bm - 1, bd));
+      const realDate = bDate.getUTCFullYear() === by && bDate.getUTCMonth() === bm - 1 && bDate.getUTCDate() === bd;
+      if (!realDate || by < 1900) throw new Error("Confira a data de nascimento: ela não existe no calendário. Nada foi salvo.");
+      if (birthDate > new Date().toISOString().slice(0, 10)) throw new Error("A data de nascimento não pode ser futura. Nada foi salvo.");
     }
     const numberOrNull = (elementId) => {
       const raw = ($(elementId)?.value || "").trim().replace(",", ".");
@@ -1105,6 +1157,9 @@
     // coluna weight_kg): fora dela, nada é enviado e o formulário fica.
     const heightValue = numberOrNull("athleteHeight");
     const weightValue = numberOrNull("athleteWeight");
+    if (heightValue != null && (heightValue < 80 || heightValue > 240)) {
+      throw new Error("A altura deve estar entre 80 e 240 cm. Confira a altura digitada; nada foi salvo.");
+    }
     if (weightValue != null && (weightValue < 20 || weightValue > 250)) {
       throw new Error("O peso deve estar entre 20 e 250 kg. Confira o peso digitado; nada foi salvo.");
     }
@@ -1196,7 +1251,7 @@
     if (!saved || (Array.isArray(saved) && !saved.length)) {
       throw new Error("A gravação da ficha não foi confirmada. Confira se você entrou como administrador e tente de novo; nada foi dado como salvo.");
     }
-    if (pendingId) window.SF_DATA?.rememberApplied?.("athletes", pendingId);
+    if (pendingId) window.SF_DATA?.rememberApplied?.("athletes", pendingId, ownerUid); // diario do dono original, mesmo se a conta trocou na rede
     // Refresh direcionado: loadCloudState retorna em silêncio se já houver
     // carga em andamento (busy) e a lista ficava com os valores antigos.
     try { await refreshCloudAthletes(); }
@@ -1313,6 +1368,10 @@
     if (button) { button.disabled = true; button.textContent = "Apagando..."; }
     try {
       try {
+        if (window.SF_AUTH_USER?.id !== account.id || !isAdmin()) throw new Error("A conta mudou durante a confirmação. Nada foi apagado.");
+        const fresh = await window.SF_DATA.list("athletes", { select: "id,archived_at", filters: { id }, limit: 1 });
+        if (!fresh?.[0]?.archived_at) throw new Error("Este atleta não está mais arquivado no servidor. Nada foi apagado; atualize a lista.");
+        if (window.SF_AUTH_USER?.id !== account.id || !isAdmin()) throw new Error("A conta mudou durante a conferência. Nada foi apagado.");
         await window.SF_DATA.remove("athletes", id);
       } catch (error) {
         // Antes da MIGRACAO-APAGAR-ATLETA-ARQUIVADO.sql, a FK de
@@ -1346,11 +1405,14 @@
   }
 
   async function saveTraining(form) {
-    requireAdmin(["trainings"]);
+    const ownerUid = String(requireAdmin(["trainings"])?.id || "");
     const id = $("trainingId").value;
     const name = $("trainingName").value.trim();
     const date = $("trainingDate").value;
     if (!name || !date) throw new Error("Informe o nome e a data do treinamento.");
+    if (name.length > 80) throw new Error("O nome do treinamento deve ter até 80 caracteres. Nada foi salvo.");
+    if (($("trainingPlace")?.value || "").trim().length > 100) throw new Error("O local deve ter até 100 caracteres. Nada foi salvo.");
+    if (($("trainingFocus")?.value || "").trim().length > 300) throw new Error("O foco deve ter até 300 caracteres. Nada foi salvo.");
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error("A data está em formato inválido. Selecione novamente a data do treinamento.");
     const pendingId = id ? null : pendingIdFor(form);
     if (!id) await guardCreateRetry("trainings", form, pendingId, "treinamento");
@@ -1373,7 +1435,7 @@
     if (!saved || (Array.isArray(saved) && !saved.length)) {
       throw new Error("A gravação do treinamento não foi confirmada. Confira se você entrou como administrador e tente de novo; nada foi dado como salvo.");
     }
-    if (pendingId) window.SF_DATA?.rememberApplied?.("trainings", pendingId);
+    if (pendingId) window.SF_DATA?.rememberApplied?.("trainings", pendingId, ownerUid); // diario do dono original, mesmo se a conta trocou na rede
     // Refresh direcionado: não apaga o estado nem depende de loadCloudState,
     // que retorna em silêncio se já houver uma carga em andamento (busy).
     try { await refreshCloudTrainings(); }
@@ -1449,6 +1511,8 @@
     const title = $("noticeTitle").value.trim();
     const body = $("noticeBody").value.trim();
     if (!title || !body) throw new Error("Preencha o título e a mensagem do comunicado.");
+    if (title.length > 90) throw new Error("O título do comunicado deve ter até 90 caracteres. Nada foi salvo.");
+    if (body.length > 800) throw new Error("A mensagem do comunicado deve ter até 800 caracteres. Nada foi salvo.");
     const id = form.dataset.editId;
     // Schema public.notices: title, body, published_at (default now()),
     // published_by. Na edição preserva o autor/data originais.
@@ -1464,7 +1528,7 @@
     if (!saved || (Array.isArray(saved) && !saved.length)) {
       throw new Error("A publicação do comunicado não foi confirmada. Confira se você entrou como administrador e tente de novo; nada foi dado como salvo.");
     }
-    if (pendingId) window.SF_DATA?.rememberApplied?.("notices", pendingId);
+    if (pendingId) window.SF_DATA?.rememberApplied?.("notices", pendingId, authUserId); // diario do dono original
     // Refresh direcionado em vez de loadCloudState: este retorna em silêncio
     // se já houver carga em andamento (busy), e o aviso sumia da tela mesmo
     // tendo sido gravado. Falha aqui não desfaz a publicação já confirmada.
@@ -1493,12 +1557,22 @@
   }
 
   async function saveGame(form) {
-    requireAdmin(["games"]);
+    const ownerUid = String(requireAdmin(["games"])?.id || "");
     const id = form.dataset.editId;
     const opponent = $("gameOpponent").value.trim();
     const date = $("gameDate").value;
     if (!opponent || !date) throw new Error("Informe o adversário e a data do jogo.");
+    if (opponent.length > 80) throw new Error("O adversário deve ter até 80 caracteres. Nada foi salvo.");
+    if (($("gamePlace")?.value || "").trim().length > 100) throw new Error("O local deve ter até 100 caracteres. Nada foi salvo.");
     const roster = $("gameRoster").value.trim();
+    if (roster.length > 500) throw new Error("A lista de convocados deve ter até 500 caracteres. Nada foi salvo.");
+    const scoreCheck = [["gameUs", "Pontos Santa Força"], ["gameThem", "Pontos adversário"]];
+    for (const [scoreId, scoreLabel] of scoreCheck) {
+      const rawScore = ($(scoreId)?.value || "").trim();
+      if (rawScore !== "" && (!/^\d+$/.test(rawScore) || Number(rawScore) > 300)) {
+        throw new Error(`${scoreLabel}: use um número inteiro entre 0 e 300. Nada foi salvo.`);
+      }
+    }
     const pendingId = id ? null : pendingIdFor(form);
     if (!id) await guardCreateRetry("games", form, pendingId, "jogo");
     const payload = {
@@ -1520,7 +1594,7 @@
     if (!saved || (Array.isArray(saved) && !saved.length)) {
       throw new Error("A gravação do jogo não foi confirmada. Confira se você entrou como administrador e tente de novo. Nada foi dado como salvo.");
     }
-    if (pendingId) window.SF_DATA?.rememberApplied?.("games", pendingId);
+    if (pendingId) window.SF_DATA?.rememberApplied?.("games", pendingId, ownerUid); // diario do dono original, mesmo se a conta trocou na rede
     clearPendingId(form);
     $("gameDialog").close();
     form.reset();
@@ -1536,9 +1610,9 @@
   }
 
   async function finishLiveGame() {
-    requireAdmin(["games"]);
+    const ownerUid = String(requireAdmin(["games"])?.id || "");
     let match = null;
-    const liveKey = `sf-live-match:${encodeURIComponent(String(window.SF_AUTH_USER?.id || ""))}`;
+    const liveKey = `sf-live-match:${encodeURIComponent(ownerUid)}`;
     try { match = JSON.parse(localStorage.getItem(liveKey) || "null"); } catch { /* estado inválido */ }
     if (match?.ownerUid && String(match.ownerUid) !== String(window.SF_AUTH_USER?.id || "")) match = null;
     if (!match || !match.opponent || !match.date) throw new Error("Não existe uma partida válida em andamento para finalizar.");
@@ -1558,7 +1632,8 @@
       away_score: payload.away_score,
       status: "Encerrada"
     });
-    localStorage.removeItem(liveKey);
+    localStorage.removeItem(liveKey); // cache do dono capturado, nao da conta nova
+    if (String(window.SF_AUTH_USER?.id || "") !== ownerUid) return; // trocou: nao recarrega/avisa na conta nova
     await loadCloudState();
     window.sfModulesV21?.render?.("live-score");
     banner("Resultado atualizado no evento original do calendário. Nenhuma partida duplicada foi criada.", "success");

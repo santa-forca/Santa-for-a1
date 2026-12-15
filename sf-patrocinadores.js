@@ -189,6 +189,15 @@
    * Retorna { linha, aviso } — aviso é texto p/ o ADM ou ''. */
   async function salvarPatrocinador(client, entrada, opcoes) {
     opcoes = opcoes || {};
+    // Guardia do dono original (uid+papel capturados na tela): troca de
+    // conta/rebaixamento entre upload e gravacao aborta sem escrever
+    // sob a sessao nova. Sem guardia (teste/uso direto), segue como antes.
+    var podeEscrever = function () {
+      return typeof opcoes.guardia !== 'function' || !!opcoes.guardia();
+    };
+    var erroContaMudou = function () {
+      return new Error('A conta mudou (ou perdeu a permissão) antes de concluir. Nada foi salvo; confira a tela e tente de novo com a conta atual.');
+    };
     var existente = opcoes.existente || null;
     var arquivo = opcoes.arquivo || null;
 
@@ -201,6 +210,7 @@
     var novoCaminho = null;
 
     if (arquivo) {
+      if (!podeEscrever()) throw erroContaMudou();
       novoCaminho = 'sponsors/' + (opcoes.uuidFn ? opcoes.uuidFn() : novoUuid());
       var up = await client.storage.from(BUCKET).upload(novoCaminho, arquivo, {
         contentType: arquivo.type,
@@ -226,6 +236,12 @@
 
     var linha;
     try {
+      if (!podeEscrever()) {
+        // Imagem ja subiu, mas limpar sob a sessao nova e proibido:
+        // avisa o caminho p/ remocao manual em vez de fingir limpeza.
+        throw new Error('A conta mudou (ou perdeu a permissão) durante o envio. O cadastro não foi salvo' +
+          (novoCaminho ? ' e a imagem enviada (' + novoCaminho + ') ficou no armazenamento; avise o responsável técnico para apagá-la.' : '.'));
+      }
       var resp;
       if (existente && existente.id) {
         resp = await client.from(TABLE).update(registro).eq('id', existente.id).select().single();
@@ -237,7 +253,13 @@
       if (resp && resp.error) throw resp.error;
       linha = (resp && resp.data) || Object.assign({}, registro);
     } catch (erro) {
+      if (/^A conta mudou/.test(erro && erro.message || '')) throw erro;
       var detalhe = mensagemErro(erro, 'o servidor não confirmou o cadastro');
+      if (novoCaminho && !podeEscrever()) {
+        throw new Error('Não foi possível salvar o patrocinador (' + detalhe +
+          ') e a conta mudou antes da limpeza: a imagem enviada (' + novoCaminho +
+          ') ficou no armazenamento. Avise o responsável técnico para apagá-la.');
+      }
       if (novoCaminho) {
         try {
           await removerImagem(client, novoCaminho);
@@ -254,7 +276,10 @@
     }
 
     var aviso = '';
-    if (novoCaminho && existente && existente.image_path && existente.image_path !== novoCaminho) {
+    if (novoCaminho && existente && existente.image_path && existente.image_path !== novoCaminho && !podeEscrever()) {
+      aviso = 'Patrocinador salvo, mas a conta mudou antes da limpeza e a imagem antiga (' +
+        existente.image_path + ') não foi removida do armazenamento.';
+    } else if (novoCaminho && existente && existente.image_path && existente.image_path !== novoCaminho) {
       try { await removerImagem(client, existente.image_path); }
       catch (e) {
         aviso = 'Patrocinador salvo, mas a imagem antiga (' + existente.image_path +
@@ -266,8 +291,15 @@
 
   /* Exclui o registro e tenta remover a imagem. Se o registro não sair
    * (erro ou 0 linhas por RLS), a imagem NÃO é tocada. Retorna { aviso }. */
-  async function excluirPatrocinador(client, linha) {
+  async function excluirPatrocinador(client, linha, opcoes) {
+    opcoes = opcoes || {};
+    var podeEscrever = function () {
+      return typeof opcoes.guardia !== 'function' || !!opcoes.guardia();
+    };
     if (!linha || !linha.id) throw new Error('Patrocinador inválido para exclusão.');
+    if (!podeEscrever()) {
+      throw new Error('A conta mudou (ou perdeu a permissão) antes de excluir. Nada foi apagado.');
+    }
     var resp = await client.from(TABLE).delete().eq('id', linha.id).select();
     if (resp && resp.error) {
       throw new Error('Não foi possível excluir (' +
@@ -277,7 +309,10 @@
       throw new Error('O servidor não confirmou a exclusão (registro não encontrado ou sem permissão). Nada foi apagado.');
     }
     var aviso = '';
-    if (linha.image_path) {
+    if (linha.image_path && !podeEscrever()) {
+      aviso = 'Registro excluído, mas a conta mudou antes da limpeza e a imagem (' +
+        linha.image_path + ') não foi removida do armazenamento.';
+    } else if (linha.image_path) {
       try { await removerImagem(client, linha.image_path); }
       catch (e) {
         aviso = 'Registro excluído, mas a imagem (' + linha.image_path +
@@ -427,7 +462,8 @@
       if (ehDemo()) return 'demo';
       var u = seguro(ctx.user, null);
       if (!u) return 'sem-conta';
-      return String(u.id || u.email || 'conta');
+      // Papel no escopo: rebaixamento do mesmo uid invalida acao em voo.
+      return String(u.id || u.email || 'conta') + '|' + (ehAdmin() ? 'admin' : 'atleta');
     };
 
     injetarCss();
@@ -666,10 +702,12 @@
       try {
         var client = await ctx.client();
         if (!client) throw new Error('Sessão indisponível. Entre de novo e tente outra vez; nada foi salvo.');
+        if (!vigente(geracao, escopoCapturado)) return; // trocou ao obter cliente: nao escreve
         var resultado = await salvarPatrocinador(client, entrada, {
           existente: existente,
           arquivo: arquivo,
-          userId: usuario && usuario.id ? usuario.id : null
+          userId: usuario && usuario.id ? usuario.id : null,
+          guardia: function () { return vigente(geracao, escopoCapturado); }
         });
         if (!vigente(geracao, escopoCapturado)) return; // conta trocou: descarta
         estado.editandoId = null;
@@ -707,7 +745,10 @@
       try {
         var client = await ctx.client();
         if (!client) throw new Error('Sessão indisponível. Entre de novo e tente outra vez; nada foi apagado.');
-        var resultado = await excluirPatrocinador(client, linha);
+        if (!vigente(geracao, escopoCapturado)) return; // trocou ao obter cliente: nao apaga
+        var resultado = await excluirPatrocinador(client, linha, {
+          guardia: function () { return vigente(geracao, escopoCapturado); }
+        });
         if (!vigente(geracao, escopoCapturado)) return;
         if (estado.editandoId === id) estado.editandoId = null;
         toast(resultado.aviso || 'Patrocinador excluído.');

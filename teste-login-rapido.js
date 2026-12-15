@@ -26,7 +26,7 @@ ok('showPage antes do app-auth-ready adiado', enter.indexOf('showPage("dashboard
 ok('canal de lidas único por conta', enh.includes("noticeReadsSubscribedFor===String(u.id))return"));
 ok('logout limpa a assinatura do canal', enh.includes("noticeReadsSubscribedFor='';clearTimeout(noticeReadsTimer)"));
 ok('erro de login continua honesto', auth.includes('E-mail ou senha inválidos, ou conta indisponível.'));
-ok('cache do sw.js subido', fs.readFileSync('sw.js', 'utf8').includes('santa-forca-shell-v333'));
+ok('cache do sw.js subido', fs.readFileSync('sw.js', 'utf8').includes('santa-forca-shell-v336'));
 
 // Medição no harness: idas ao servidor depois de entrar (antes/depois).
 function idasDepoisDeEntrar(preferencesVieramNoLogin) {
