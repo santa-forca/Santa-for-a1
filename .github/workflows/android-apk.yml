@@ -45,7 +45,9 @@ env:
   # recusa a demonstração no app nativo), o sw.js (o register-sw.js só o
   # registra no site; no nativo ele desregistra e limpa caches antigos) e
   # as logos/ícones. demo.html NÃO entra: demonstração é só do site, o
-  # aplicativo é normal. Fora também: teste-*.js, *.md, *.sql e
+  # aplicativo é normal. sf-chat.js também fica fora (chat removido do
+  # app; ele está nas listas de arquivos mortos do www/APK abaixo, para
+  # nunca voltar por engano). Fora também: teste-*.js, *.md, *.sql e
   # santa-forca-app-icon.png (ícone Android é gerado FORA do www, a partir
   # da raiz). JS/CSS/logo novo só entra no APK se for adicionado aqui.
   WWW_ALLOWLIST: |
@@ -62,7 +64,6 @@ env:
     ui-v2.js
     register-sw.js
     modules-v21.js
-    sf-chat.js
     sf-controls.js
     sf-avisos-ui.js
     sf-novidades.js
@@ -341,7 +342,7 @@ jobs:
           # Conferência negativa: nenhum arquivo morto no www, e o www tem
           # EXATAMENTE a allowlist (nem a mais, nem a menos).
           mortos=(
-            'teste-*' 'demo.html' 'theme-customizer.js' 'app.js' 'cordova.js'
+            'teste-*' 'demo.html' 'sf-chat.js' 'theme-customizer.js' 'app.js' 'cordova.js'
             'cordova_plugins.js' 'styles.css' 'ui-v2.css' '*-crest.png'
             'brand.svg' 'hero-banner.svg' '*.md' '*.sql'
             'santa-forca-app-icon.png'
@@ -535,7 +536,7 @@ jobs:
           # cap sync — os cordova* da raiz já são barrados na conferência do
           # www. Os demais mortos não têm por que estar no APK.
           mortos=(
-            'teste-*' 'demo.html' 'theme-customizer.js' 'app.js' 'styles.css'
+            'teste-*' 'demo.html' 'sf-chat.js' 'theme-customizer.js' 'app.js' 'styles.css'
             'ui-v2.css' '*-crest.png' 'brand.svg' 'hero-banner.svg'
             '*.md' '*.sql' 'santa-forca-app-icon.png'
           )
