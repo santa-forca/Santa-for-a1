@@ -83,13 +83,12 @@ ok('tamanho do texto com opção menor e maior', html.includes('<option value="0
 
 /* ---------- 2. script inicial: aplica antes da pintura ---------- */
 {
+  // chave global antiga (de outra conta/visitante) NUNCA é lida sem sessão
   const w = makeWorld({ seed: { 'sf-prefs': JSON.stringify({ highContrast: true, readableFont: true, fontScale: '1.2' }) } });
   w.run(early);
-  ok('inicial: alto contraste ligado', w.document.body.classList.contains('high-contrast'));
-  ok('inicial: fonte legível ligada', w.document.body.classList.contains('readable-font'));
+  ok('inicial: chave global não vaza sem conta', !w.document.body.classList.contains('high-contrast') && !w.document.body.classList.contains('readable-font'));
   ok('inicial: foco do teclado ligado por padrão', w.document.body.classList.contains('keyboard-focus'));
-  ok('inicial: escala do texto aplicada', w.vars['--user-font-scale'] === '1.2');
-  ok('inicial: classe também no html', w.document.documentElement.classList.contains('high-contrast'));
+  ok('inicial: escala padrão sem conta', !w.vars['--user-font-scale'] || w.vars['--user-font-scale'] === '1');
 }
 {
   const w = makeWorld({ seed: {
@@ -101,6 +100,16 @@ ok('tamanho do texto com opção menor e maior', html.includes('<option value="0
   ok('inicial: com sessão, lê as preferências da conta', w.document.body.classList.contains('bold-text') && !w.document.body.classList.contains('high-contrast'));
 }
 {
+  // sessão de atleta sem prefs próprias + global do ADM: volta ao padrão
+  const w = makeWorld({ seed: {
+    'sb-x-auth-token': JSON.stringify({ user: { id: 'atleta' } }),
+    'sf-prefs:adm': JSON.stringify({ boldText: true, fontScale: '1.3' }),
+    'sf-prefs': JSON.stringify({ boldText: true, highContrast: true }),
+  } });
+  w.run(early);
+  ok('inicial: atleta não herda acessibilidade do ADM', !w.document.body.classList.contains('bold-text') && !w.document.body.classList.contains('high-contrast') && (!w.vars['--user-font-scale'] || w.vars['--user-font-scale'] === '1'));
+}
+{
   const w = makeWorld({ media: { '(prefers-reduced-motion: reduce)': true, '(prefers-contrast: more)': true } });
   w.run(early);
   ok('inicial: respeita prefers-reduced-motion', w.document.body.classList.contains('reduce-motion'));
@@ -109,7 +118,7 @@ ok('tamanho do texto com opção menor e maior', html.includes('<option value="0
 
 /* ---------- 3. ligar/desligar cada opção: classe + aria + persistência ---------- */
 {
-  const w = makeWorld();
+  const w = makeWorld({ user: { id: 'u1' } });
   w.run(prefsCode); w.run('applyPrefs()');
   for (const id of TOGGLES) {
     const el = w.els[id];
@@ -118,8 +127,8 @@ ok('tamanho do texto com opção menor e maior', html.includes('<option value="0
     const expectOn = el.checked;
     ok(`${id}: classe ${expectOn ? 'liga' : 'desliga'}`, w.document.body.classList.contains(CLASS_OF[id]) === expectOn);
     ok(`${id}: aria-checked sincronizado`, el.getAttribute('aria-checked') === String(expectOn));
-    const saved = JSON.parse(w.storage.getItem('sf-prefs'));
-    ok(`${id}: persistido em sf-prefs`, saved[id] === expectOn);
+    const saved = JSON.parse(w.storage.getItem('sf-prefs:u1'));
+    ok(`${id}: persistido em sf-prefs:<uid>`, saved[id] === expectOn);
   }
   // exclusão mútua compacta x toques maiores (a última ligada vence)
   w.els.compactMode.checked = true; w.els.compactMode.onchange();
@@ -128,11 +137,12 @@ ok('tamanho do texto com opção menor e maior', html.includes('<option value="0
   ok('toques maiores desliga compacta', !w.document.body.classList.contains('compact-mode') && w.els.compactMode.checked === false);
   // tamanho do texto
   w.els.fontScale.value = '1.3'; w.els.fontScale.onchange();
-  ok('fonte 1.3 aplicada e salva', w.vars['--user-font-scale'] === '1.3' && JSON.parse(w.storage.getItem('sf-prefs')).fontScale === '1.3');
+  ok('fonte 1.3 aplicada e salva', w.vars['--user-font-scale'] === '1.3' && JSON.parse(w.storage.getItem('sf-prefs:u1')).fontScale === '1.3');
 
   // "reabrir o app": mundo novo com o mesmo armazenamento restaura tudo
-  const seed = Object.fromEntries(w.storage._map);
-  const w2 = makeWorld({ seed });
+  const seed = { ...Object.fromEntries(w.storage._map),
+    'sb-x-auth-token': JSON.stringify({ user: { id: 'u1' } }) };
+  const w2 = makeWorld({ seed, user: { id: 'u1' } });
   w2.run(early); w2.run(prefsCode); w2.run('applyPrefs()');
   ok('reabertura: classes restauradas', w2.document.body.classList.contains('large-touch-targets') && w2.document.body.classList.contains('bold-text'));
   ok('reabertura: interruptores marcados', w2.els.largeTouchTargets.checked && w2.els.boldText.checked && w2.els.fontScale.value === '1.3');
@@ -154,9 +164,24 @@ ok('tamanho do texto com opção menor e maior', html.includes('<option value="0
   ok('demo: nada é gravado (somente leitura)', w.storage.length === 0);
 }
 {
-  const w = makeWorld({ seed: { 'sf-prefs': JSON.stringify({ fontScale: '9' }) } });
+  const w = makeWorld({ user: { id: 'u2' }, seed: { 'sf-prefs:u2': JSON.stringify({ fontScale: '9' }) } });
   w.run(prefsCode); w.run('applyPrefs()');
   ok('escala inválida salva volta ao padrão', w.vars['--user-font-scale'] === '1');
 }
 
+{ // troca de conta no mesmo celular: ADM -> sair -> atleta -> ADM
+  const w = makeWorld({ user: { id: 'adm' } });
+  w.run(prefsCode); w.run('applyPrefs()');
+  w.els.boldText.checked = true; w.els.boldText.onchange();
+  w.els.fontScale.value = '1.3'; w.els.fontScale.onchange();
+  ok('troca: ADM salvou nas próprias chaves', JSON.parse(w.storage.getItem('sf-prefs:adm')).boldText === true && w.storage.getItem('sf-prefs') === null);
+  delete w.sandbox.SF_AUTH_USER; w.run('applyPrefs()'); // saiu: padrão
+  ok('troca: ao sair, tela volta ao padrão', !w.document.body.classList.contains('bold-text') && w.vars['--user-font-scale'] === '1' && w.els.boldText.checked === false);
+  w.sandbox.SF_AUTH_USER = { id: 'atleta' }; w.run('applyPrefs()');
+  ok('troca: atleta entra no padrão, sem herdar do ADM', !w.document.body.classList.contains('bold-text') && w.vars['--user-font-scale'] === '1');
+  w.els.readableFont.checked = true; w.els.readableFont.onchange();
+  ok('troca: atleta salva só na chave dele', JSON.parse(w.storage.getItem('sf-prefs:atleta')).readableFont === true && JSON.parse(w.storage.getItem('sf-prefs:adm')).readableFont === undefined);
+  w.sandbox.SF_AUTH_USER = { id: 'adm' }; w.run('applyPrefs()');
+  ok('troca: ADM volta com as próprias escolhas', w.document.body.classList.contains('bold-text') && !w.document.body.classList.contains('readable-font') && w.vars['--user-font-scale'] === '1.3');
+}
 console.log(`\n${passed} verificações passaram.`);
