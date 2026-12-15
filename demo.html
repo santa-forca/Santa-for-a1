@@ -35,7 +35,7 @@ nav button span{font-size:20px}nav button.active{color:#fff;background:#12305a}
 <header>
  <img src="./santa-forca-simbolo.png" alt="Santa Força">
  <div><b>SANTA FORÇA</b><small>Projeto de Basquete · Demonstração</small></div>
- <button class="bell" onclick="show('avisos',document.querySelectorAll('nav button')[1])" aria-label="Notificações">🔔<i>3</i></button>
+ <button class="bell" onclick="show('avisos',document.querySelectorAll('nav button')[1])" aria-label="Notificações">🔔<i id="bellBadge">4</i></button>
 </header>
 <main>
  <section class="page active" id="inicio">
@@ -111,6 +111,8 @@ nav button span{font-size:20px}nav button.active{color:#fff;background:#12305a}
 function show(id,btn){
  document.querySelectorAll('.page').forEach(p=>p.classList.toggle('active',p.id===id));
  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b===btn));
+ if(id==='avisos')document.getElementById('bellBadge').style.display='none';
+ document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-current',b===btn?'page':'false'));
  window.scrollTo({top:0,behavior:'smooth'});
 }
 </script>
