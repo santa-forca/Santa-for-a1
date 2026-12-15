@@ -176,10 +176,11 @@ jobs:
             echo "::error::Versão inválida em manifest.webmanifest: '$app_version' (esperado ex.: 2.2.6)"
             exit 1
           fi
-          # Base permanente 5000: nunca baixar. Se o workflow for recriado e o
-          # nº da execução zerar, o versionCode continua maior que os já entregues
+          # Base permanente 10000: nunca baixar. Se o workflow for recriado e o
+          # nº da execução zerar, o versionCode (10001) continua maior que os
+          # já entregues (maior até aqui: 5045, build 45)
           # (último da base 1000 foi 1042, execução 42).
-          version_code=$((5000 + GITHUB_RUN_NUMBER))
+          version_code=$((10000 + GITHUB_RUN_NUMBER))
           version_name="${app_version}-build.${GITHUB_RUN_NUMBER}"
           {
             echo "app_version=$app_version"
@@ -286,7 +287,8 @@ jobs:
 
           npm install --save-exact \
             "@capacitor/core@${CAPACITOR_VERSION}" \
-            "@capacitor/android@${CAPACITOR_VERSION}"
+            "@capacitor/android@${CAPACITOR_VERSION}" \
+            "@capacitor/app@7"
           npm install --save-dev --save-exact \
             "@capacitor/cli@${CAPACITOR_VERSION}" \
             "@capacitor/assets@${CAPACITOR_ASSETS_VERSION}"
@@ -359,6 +361,29 @@ jobs:
           set -euo pipefail
           npx cap add android
           npx cap sync android
+          # Deep link de autenticação: br.com.santaforca.app://auth abre o
+          # app (confirmação/recuperação de senha). Para o link do e-mail
+          # usar este esquema, liberar também em Supabase > Authentication
+          # > Redirect URLs. @capacitor/app entrega o evento appUrlOpen e
+          # o botão voltar do Android ao código do app.
+          python3 - <<'PYEOF'
+          import re,sys
+          caminho="android/app/src/main/AndroidManifest.xml"
+          fonte=open(caminho,encoding="utf-8").read()
+          if "br.com.santaforca.app" not in fonte:
+              filtro='''            <intent-filter>
+                          <action android:name="android.intent.action.VIEW" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <category android:name="android.intent.category.BROWSABLE" />
+                          <data android:scheme="br.com.santaforca.app" android:host="auth" />
+                      </intent-filter>
+          '''
+              m=re.search(r'(<activity[^>]*android:name="\.MainActivity"[^>]*>)',fonte)
+              if not m: sys.exit("::error::MainActivity não encontrada no AndroidManifest gerado; deep link não aplicado.")
+              fonte=fonte[:m.end()]+"\n"+filtro+fonte[m.end():]
+              open(caminho,"w",encoding="utf-8").write(fonte)
+          print("deep link br.com.santaforca.app://auth presente no AndroidManifest")
+          PYEOF
 
       # Ícone/splash gerados da logo oficial, com fundo no preto da logo
       # #000000 (nova paleta fixa: preto, vermelho #da030a e branco).
