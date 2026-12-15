@@ -7,8 +7,8 @@
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#090806",
-  "theme_color": "#090806",
+  "background_color": "#05070c",
+  "theme_color": "#0a2a52",
   "icons": [
     {
       "src": "./santa-forca-icone-192.png",

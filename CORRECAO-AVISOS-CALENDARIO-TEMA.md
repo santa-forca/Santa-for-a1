@@ -1,7 +1,5 @@
 # Santa Força — correção de avisos, calendário, tema, logo e controles
 
-> **NOTA DE ATUALIZAÇÃO (nova identidade):** a paleta preto/azul/branco e a logo SF azul descritas abaixo foram substituídas pela nova paleta **preto, laranja e creme/branco** e pela **logo nova SF**. O texto abaixo fica como registro histórico daquela correção e não descreve a regra visual atual.
-
 Data: 14/12/2026. Trabalho feito por agentes por arquivo (design e APK com 5 agentes cada), integrado e validado localmente. **Nada foi publicado no GitHub nem alterado no Supabase real.**
 
 ## Causa raiz: ADM publica aviso e atleta não vê

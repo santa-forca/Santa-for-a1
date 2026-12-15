@@ -6,12 +6,12 @@
 //    servidor (cache: "no-store", ignorando também o cache HTTP) e só usa o
 //    cache como reserva offline. Assim, avisos/tema/logo novos chegam mesmo
 //    se alguém esquecer de subir a versão do cache abaixo.
-// 2) Cache versionado: a cada publicação, suba CACHE_NAME (v320 -> v321...).
+// 2) Cache versionado: a cada publicação, suba CACHE_NAME (v321 -> v322...).
 //    Na ativação, todos os caches antigos são apagados.
 // 3) Supabase/Realtime NUNCA passa pelo cache: qualquer chamada cross-origin,
 //    qualquer método != GET e qualquer rota da API do Supabase vai direto
 //    para a rede, sem respondWith e sem gravar nada.
-const CACHE_NAME = "santa-forca-shell-v321";
+const CACHE_NAME = "santa-forca-shell-v322";
 
 // Somente o shell realmente usado pelo site: index/demo (demonstração é só
 // do site; no app nativo o register-sw.js nem registra este SW), manifest,
