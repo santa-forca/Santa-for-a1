@@ -134,17 +134,19 @@
       chave: chave,
       obter: function (evento, token) { return mapa.get(chave(evento, token)) || null; },
       /* Registra o resultado confirmado; devolve {entrada, novo}. */
-      confirmar: function (evento, token, nome, jaRegistrado) {
+      confirmar: function (evento, token, nome, jaRegistrado, foto) {
         var k = chave(evento, token);
         var existente = mapa.get(k);
         if (existente) {
           if (nome) existente.nome = nome;
+          if (foto) existente.foto = foto;
           existente.jaRegistrado = existente.jaRegistrado || !!jaRegistrado;
           return { entrada: existente, novo: false };
         }
         var entrada = {
           token: token, nome: nome || "Atleta",
           eventoTipo: evento.tipo, eventoId: evento.id, eventoRotulo: evento.rotulo,
+          nome: nome || "Atleta", foto: foto || "",
           jaRegistrado: !!jaRegistrado, hora: new Date()
         };
         mapa.set(k, entrada);
@@ -224,10 +226,30 @@
       }
       var nome = typeof data.atleta_nome === "string" && data.atleta_nome.trim()
         ? data.atleta_nome.trim() : "Atleta";
+      var atletaId = data.atleta_id || data.athlete_id || null;
+      var foto = data.atleta_foto_url || data.foto_url || data.foto ||
+        data.atleta_foto || data.photo_url || data.photo_data || "";
+      if (!foto && atletaId && typeof client.from === "function") {
+        try {
+          var perfil = await client.from("profiles").select("photo_data,nickname")
+            .eq("athlete_id", atletaId).maybeSingle();
+          if (perfil && !perfil.error && perfil.data && perfil.data.photo_data) {
+            foto = perfil.data.photo_data;
+          }
+        } catch (e) { /* sem foto: mostra iniciais, sem inventar */ }
+      }
+      if (!foto && atletaId && typeof window !== "undefined" && window.SF_APP_DATA &&
+          Array.isArray(window.SF_APP_DATA.athletes)) {
+        var doElenco = window.SF_APP_DATA.athletes.filter(function (a) {
+          return a && String(a.id) === String(atletaId);
+        })[0];
+        if (doElenco) foto = doElenco.photoUrl || doElenco.foto || doElenco.photo || "";
+      }
       var ja = !!data.ja_registrado;
-      var reg = sessao.confirmar(opts.evento, opts.token, nome, ja);
+      var reg = sessao.confirmar(opts.evento, opts.token, nome, ja, foto);
       return {
-        ok: true, nome: nome, jaRegistrado: ja, novoNaSessao: reg.novo,
+        ok: true, nome: nome, foto: foto, atletaId: atletaId,
+        jaRegistrado: ja, novoNaSessao: reg.novo,
         mensagem: typeof data.mensagem === "string" ? data.mensagem.trim() : ""
       };
     });
@@ -252,6 +274,11 @@
     ".sfpq{box-sizing:border-box;max-width:100%;color:#fff;font-family:inherit}",
     ".sfpq *{box-sizing:border-box;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}",
     ".sfpq input{-webkit-user-select:text;user-select:text}",
+    ".sfpq [hidden]{display:none !important}",
+    ".sfpq-foto{width:56px;height:56px;border-radius:50%;object-fit:cover;border:2px solid #c8102e;flex:0 0 auto;background:#222}",
+    ".sfpq-foto-iniciais{width:56px;height:56px;border-radius:50%;border:2px solid #c8102e;flex:0 0 auto;background:#2a0d13;color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:1.1rem}",
+    ".sfpq-resultado .sfpq-ident{display:flex;gap:12px;align-items:center}",
+    ".sfpq-lista .sfpq-foto,.sfpq-lista .sfpq-foto-iniciais{width:40px;height:40px;font-size:.9rem}",
     ".sfpq-card{background:#111;border:1px solid #333;border-radius:16px;padding:16px;margin:0 0 14px}",
     ".sfpq h3{margin:0 0 6px;font-size:1.05rem}",
     ".sfpq p{margin:0 0 10px;color:#ddd;line-height:1.45}",
@@ -357,6 +384,8 @@
     var detectorFalhou = false;
     var timerLeitura = null;
     var ultimoCodigo = { texto: "", quando: 0 };
+    var cameraErro = false;
+    var tokenSuprimido = null; // QR recém-registrado ainda na frente da câmera
     var canvas = document.createElement("canvas");
 
     el.innerHTML =
@@ -365,7 +394,7 @@
       '<div data-sfpq="resultado" aria-live="polite"></div>' +
       '<div class="sfpq-card"><h3>2. Ler a carteirinha</h3>' +
       '<p class="sfpq-muted">Aponte a câmera para o QR da carteirinha do atleta. A leitura acontece neste aparelho; só o registro da presença vai para o servidor.</p>' +
-      '<div class="sfpq-video-wrap"><video data-sfpq="video" playsinline muted></video>' +
+      '<div class="sfpq-video-wrap"><video data-sfpq="video" autoplay playsinline muted></video>' +
       '<div class="sfpq-video-vazio" data-sfpq="video-vazio">Câmera desligada</div>' +
       '<div class="sfpq-moldura" data-sfpq="moldura" hidden></div></div>' +
       '<p class="sfpq-status" data-sfpq="status" role="status"></p>' +
@@ -423,17 +452,33 @@
       }
       box.innerHTML = '<ul class="sfpq-lista">' + itens.map(function (it) {
         var hora = it.hora.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
-        return '<li><span><span class="sfpq-nome">' + esc(it.nome) + "</span>" +
+        var fotoHtml = it.foto
+          ? '<img class="sfpq-foto" src="' + esc(it.foto) + '" alt="Foto de ' + esc(it.nome) + '">'
+          : '<span class="sfpq-foto-iniciais" aria-hidden="true">' + esc(iniciais(it.nome)) + "</span>";
+        return '<li>' + fotoHtml + '<span style="flex:1"><span class="sfpq-nome">' + esc(it.nome) + "</span>" +
           (it.jaRegistrado ? ' <span class="sfpq-ja">já estava registrado</span>' : "") +
           '<br><small>' + esc(it.eventoRotulo) + "</small></span><small>" + esc(hora) + "</small></li>";
       }).join("") + "</ul>";
     }
 
-    function mostrarResultado(classe, titulo, texto) {
+    function iniciais(nome) {
+      var partes = String(nome || "Atleta").trim().split(/\s+/).filter(Boolean);
+      var letras = (partes[0] || "A").charAt(0) +
+        (partes.length > 1 ? partes[partes.length - 1].charAt(0) : "");
+      return letras.toUpperCase();
+    }
+
+    function mostrarResultado(classe, titulo, texto, foto, nome) {
       var box = $("resultado");
       if (!box) return;
-      box.innerHTML = '<div class="sfpq-resultado ' + classe + '"><strong>' + esc(titulo) +
-        "</strong><span>" + esc(texto) + "</span></div>";
+      var ident = "";
+      if (nome) {
+        ident = foto
+          ? '<img class="sfpq-foto" src="' + esc(foto) + '" alt="Foto de ' + esc(nome) + '">'
+          : '<span class="sfpq-foto-iniciais" aria-hidden="true">' + esc(iniciais(nome)) + "</span>";
+      }
+      box.innerHTML = '<div class="sfpq-resultado ' + classe + '"><div class="sfpq-ident">' + ident +
+        "<div><strong>" + esc(titulo) + "</strong><span>" + esc(texto) + "</span></div></div></div>";
     }
 
     function atualizarBotoes() {
@@ -441,7 +486,7 @@
       var semEvento = !eventoSel;
       if (btnCamera) {
         btnCamera.disabled = semEvento || registrando;
-        btnCamera.textContent = stream ? (lendo ? "Parar câmera" : "Ler próximo atleta") : "Abrir câmera";
+        btnCamera.textContent = stream ? "Parar câmera" : (cameraErro ? "Tentar de novo" : "Abrir câmera");
       }
       if (btnManual) btnManual.disabled = semEvento || registrando;
       var moldura = $("moldura"), vazio = $("video-vazio");
@@ -504,22 +549,31 @@
         var r = await registrarPresenca({ client: client, token: token, evento: evento, sessao: sessao });
         if (destruido) return;
         if (r.ok) {
+          tokenSuprimido = token;
           mostrarResultado(r.jaRegistrado ? "ja" : "ok",
             (r.jaRegistrado ? "↺ " : "✓ ") + r.nome,
             r.jaRegistrado
               ? "Já estava registrado neste evento — presença mantida, sem duplicar."
-              : "Presença confirmada em " + evento.rotulo + ".");
+              : "Presença confirmada em " + evento.rotulo + ".",
+            r.foto, r.nome);
           toast(r.jaRegistrado ? r.nome + ": já estava registrado." : "Presença confirmada: " + r.nome);
           try { if (navigator.vibrate) navigator.vibrate(r.jaRegistrado ? [60, 60, 60] : 120); } catch (e) { /* sem vibração */ }
           renderLista();
-          status(stream ? "Toque em “Ler próximo atleta” para continuar." : "");
+          status(stream ? "Aponte para a próxima carteirinha — a leitura continua sozinha." : "");
         } else {
           mostrarResultado("erro", "Não registrado", r.mensagem);
-          status(stream ? "Confira o código e toque em “Ler próximo atleta” para tentar de novo." : "");
+          status(stream ? "Confira o código e aponte de novo — a leitura continua sozinha." : "");
         }
       } finally {
         registrando = false;
         atualizarBotoes();
+        /* Leitura automática contínua: retoma sozinha após mostrar o
+         * resultado, sem o ADM tocar em nada. */
+        if (stream && !destruido && !contaTrocada) {
+          setTimeout(function () {
+            if (stream && !destruido && !registrando) iniciarLeitura();
+          }, 1600);
+        }
       }
     }
 
@@ -564,7 +618,10 @@
         mostrarManual(true);
         return;
       }
-      status("Abrindo a câmera…");
+      cameraErro = false;
+      var vazioLigando = $("video-vazio");
+      if (vazioLigando) { vazioLigando.textContent = "Ligando a câmera…"; vazioLigando.hidden = false; }
+      status("Ligando a câmera…");
       var tentativas = [
         { video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 960 } }, audio: false },
         { video: { facingMode: "environment" }, audio: false },
@@ -584,13 +641,37 @@
       }
       if (destruido) { pararCamera(); return; }
       if (!stream) {
+        cameraErro = true;
+        var vazioErro = $("video-vazio");
+        if (vazioErro) { vazioErro.textContent = "Câmera desligada"; vazioErro.hidden = false; }
         status(mensagemErroCamera(ultimoErro));
         mostrarManual(true);
         atualizarBotoes();
         return;
       }
+      video.muted = true;
+      video.playsInline = true;
+      video.autoplay = true;
       video.srcObject = stream;
-      try { await video.play(); } catch (e) { /* alguns WebViews só tocam após gesto; o loop confere readyState */ }
+      var tocando = false;
+      for (var tentativaPlay = 0; tentativaPlay < 3 && !tocando; tentativaPlay++) {
+        try { await video.play(); } catch (e) { /* tenta de novo abaixo */ }
+        tocando = !video.paused && video.readyState >= 2;
+        if (!tocando) {
+          await new Promise(function (resolve) { setTimeout(resolve, 350); });
+          tocando = !video.paused && video.readyState >= 2;
+        }
+      }
+      if (destruido) { pararCamera(); return; }
+      if (!tocando) {
+        pararCamera();
+        cameraErro = true;
+        status("A câmera abriu, mas a imagem não começou neste aparelho. Toque em “Tentar de novo” ou digite o código da carteirinha abaixo.");
+        mostrarManual(true);
+        atualizarBotoes();
+        return;
+      }
+      cameraErro = false;
       stream.getTracks().forEach(function (track) {
         track.addEventListener("ended", function () {
           if (!destruido) { pararCamera(); status("A câmera foi encerrada pelo aparelho. Abra de novo para continuar."); }
@@ -671,7 +752,13 @@
         }
       } catch (e) { texto = null; }
       if (destruido || !lendo) return;
+      if (!texto) tokenSuprimido = null;
       if (texto) {
+        var parsedFrame = parsePayload(texto, { manual: false });
+        if (parsedFrame.ok && tokenSuprimido && parsedFrame.token === tokenSuprimido) {
+          agendarLeitura(250);
+          return;
+        }
         var agora = Date.now();
         /* O mesmo QR continua na frente da câmera por alguns frames:
          * não trata a mesma leitura em rajada. */
@@ -697,8 +784,7 @@
 
     $("btn-camera").addEventListener("click", function () {
       if (!stream) abrirCamera();
-      else if (lendo) { pararCamera(); status("Câmera desligada."); }
-      else iniciarLeitura();
+      else { pararCamera(); status("Câmera desligada."); }
     });
     $("btn-manual").addEventListener("click", function () { mostrarManual(); });
     $("btn-lanterna").addEventListener("click", async function () {

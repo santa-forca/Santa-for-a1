@@ -577,7 +577,7 @@
     chat.classList.remove('minimized');
   }
   const fab = $('chatFab');
-  if (fab) fab.hidden = true;
+  if (fab) fab.hidden = !document.body.classList.contains('app-authenticated');
 
   /* ------------------------------------------------------------------ */
   /* Configurações: busca + ferramentas do administrador                 */
