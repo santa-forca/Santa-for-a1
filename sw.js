@@ -11,7 +11,7 @@
 // 3) Supabase/Realtime NUNCA passa pelo cache: qualquer chamada cross-origin,
 //    qualquer método != GET e qualquer rota da API do Supabase vai direto
 //    para a rede, sem respondWith e sem gravar nada.
-const CACHE_NAME = "santa-forca-shell-v315";
+const CACHE_NAME = "santa-forca-shell-v316";
 
 // Somente o shell do app. Nada de .sql/.md: além de não servirem offline,
 // um arquivo ausente derrubava o cache.addAll inteiro e o SW novo nunca
@@ -37,7 +37,8 @@ const PRECACHE = [
   "./sf-data-supabase.js",
   "./sf-cloud-app.js",
   "./sf-v224-repair.js",
-  "./theme-customizer.js",
+  "./sf-demo.js",
+  "./demo.html",
   "./sf-controls.js",
   "./sf-avisos-ui.js",
   "./sf-theme-azul.css",
@@ -106,9 +107,10 @@ self.addEventListener("fetch", event => {
       const fresh = await fetch(new Request(request, { cache: "no-store" }));
       if (fresh.ok && fresh.status === 200 && fresh.type === "basic") {
         const cache = await caches.open(CACHE_NAME);
-        // Navegação grava sempre em ./index.html (a rota pode variar);
-        // os demais assets gravam na própria URL.
-        await cache.put(isNavigation ? "./index.html" : request, fresh.clone());
+        // Só a raiz/index grava em ./index.html; demo.html e demais
+        // navegações gravam na própria URL (não viram o app offline).
+        const isAppRoot = isNavigation && /(\/|\/index\.html)$/.test(url.pathname);
+        await cache.put(isAppRoot ? "./index.html" : request, fresh.clone());
       }
       return fresh;
     } catch {

@@ -31,7 +31,12 @@
       kind: 'Outro', date: dayKey(0), time: '19:00', createdAt: now
     }];
     setTimeout(() => {
+      if (!window.SF_AUTH_USER?.demo) return;
+      if (window.SF_APP_DATA) { window.SF_APP_DATA.trainings = trainings; window.SF_APP_DATA.games = games; window.SF_APP_DATA.notices = notices; }
+      window.SF_CLOUD_NOTICES = notices;
       window.sfEnhancements?.setCloudData?.({ trainings, games, notices, notifications: notices });
+      if (typeof window.SF_APP_REFRESH === 'function') window.SF_APP_REFRESH();
+      window.sfUIv2?.refresh?.();
       window.dispatchEvent(new CustomEvent('sf:reminders-updated', { detail: { count: 1 } }));
       window.sfAvisosUI?.refresh?.();
       if (typeof window.toast === 'function') window.toast('Demonstração: você está vendo o aplicativo como atleta, com dados de exemplo.');

@@ -87,7 +87,7 @@
  const cloudState={status:'idle',errors:{},data:{},signed:{},gameExtra:{},exerciseNames:{},live:null,subs:[],userKey:'',loading:null,errorNotified:false};
  const isCloudUser=()=>!!(window.SF_AUTH_USER&&!window.SF_AUTH_USER.demo);
  const isAdminUser=()=>window.SF_AUTH_USER?.role==='admin';
- const canWrite=()=>!isCloudUser()||isAdminUser();
+ const canWrite=()=>window.SF_AUTH_USER?.demo?false:(!isCloudUser()||isAdminUser());
  const isUuid=v=>/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(v||''));
  const newUuid=()=>{try{return crypto.randomUUID()}catch{return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,c=>{const r=Math.random()*16|0;return (c==='x'?r:(r&0x3|0x8)).toString(16)})}};
  const cacheKey=name=>'sf-cache-'+MODULES[name].key;
@@ -246,7 +246,7 @@
     notify(`Não foi possível carregar da nuvem: ${failed.join(', ')}. A tela mostra o cache deste aparelho (pode estar desatualizado). Confira a conexão e se MIGRACAO-MODULOS-NUVEM.sql foi aplicada no Supabase.`);
    }
    startModulesRealtime();
-   window.SF_REMINDERS=moduleData('reminders');
+   if(!window.SF_AUTH_USER?.demo)window.SF_REMINDERS=moduleData('reminders');
    window.dispatchEvent(new CustomEvent('sf:reminders-updated',{detail:{count:window.SF_REMINDERS.length}}));
    if(prevReminderIds&&window.SF_AUTH_USER?.role==='student'){
     const fresh=moduleData('reminders').filter(x=>!prevReminderIds.has(x.id));

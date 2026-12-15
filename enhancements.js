@@ -117,6 +117,7 @@
  }
  async function saveCloudProfile(profile){
   const account=currentAccount();
+  if(window.SF_AUTH_USER?.demo)throw new Error('demonstração');
   if(!account.id)throw new Error('sem conta conectada');
   const client=await supabaseClient();
   if(!client)throw new Error('Supabase indisponível');
