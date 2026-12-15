@@ -4,7 +4,7 @@
  *  - badges de notificação sincronizados com os avisos da nuvem
  *    (window.SF_CLOUD_NOTICES + evento "sf:notices-updated");
  *  - resumo do dashboard (próximo treino, atividades recentes, frequência).
- * Tema: preto/azul/branco. Nenhum diálogo nativo do navegador é usado.
+ * Tema: preto/laranja/creme. Nenhum diálogo nativo do navegador é usado.
  */
 (() => {
   'use strict';
@@ -42,33 +42,33 @@
   const objects = value =>
     (Array.isArray(value) ? value : []).filter(item => item && typeof item === 'object');
   const role = () => String(window.SF_AUTH_USER?.role || '').trim().toLowerCase();
-  const isAdmin = () => role() === 'admin';
+  const isAdmin = () => !window.SF_AUTH_USER?.demo && (role() === 'admin' || role() === 'administrator');
   const isAuthenticatedUI = () =>
     !!window.SF_AUTH_USER || document.body?.classList.contains('app-authenticated');
 
   /* ------------------------------------------------------------------ */
-  /* Estilos gerados — somente preto/azul/branco                         */
+  /* Estilos gerados — somente preto/laranja/creme                         */
   /* ------------------------------------------------------------------ */
   function injectGeneratedStyles() {
     if ($('sf-ui-v2-generated-style')) return;
     const style = document.createElement('style');
     style.id = 'sf-ui-v2-generated-style';
     style.textContent = [
-      // Badges de notificação: azul com texto branco e borda preta.
-      '#topNotificationCount,#dashboardNotificationCount{background:var(--blue,#2f7bff);color:var(--white,#ffffff);border:1px solid var(--black,#05080d)}',
+      // Badges de notificação: laranja com texto branco e borda preta.
+      '#topNotificationCount,#dashboardNotificationCount{background:var(--orange,#e05314);color:#fff;border:1px solid var(--black,#090806)}',
       '#topNotificationCount[hidden],#dashboardNotificationCount[hidden]{display:none!important}',
       // Itens gerados por este arquivo (recentes, frequência, busca, atalhos).
-      '.dashboard-recent-item .recent-item-icon{background:#10233c;color:var(--blue2,#7db4ff)}',
-      '.dashboard-recent-item>i{color:var(--blue,#2f7bff)}',
-      '.personal-attendance-row{background:#0d1219;border-color:#22344a}',
-      '.personal-attendance-row strong{color:var(--blue2,#7db4ff)}',
-      '.personal-attendance-row strong[data-status="absent"]{color:var(--muted,#9fb0c3)}',
-      '.settings-search-wrap>span{color:var(--blue2,#7db4ff)}',
-      '.settings-search-wrap input:focus{border-color:var(--blue,#2f7bff);outline:2px solid rgba(47,123,255,.35);outline-offset:1px}',
-      '.settings-admin-grid button span{color:var(--blue2,#7db4ff)}',
-      '.settings-admin-grid button:hover,.settings-admin-grid button:focus-visible{border-color:var(--blue,#2f7bff);color:var(--white,#ffffff)}',
+      '.dashboard-recent-item .recent-item-icon{background:#2a1c11;color:var(--orange2,#ff8a4c)}',
+      '.dashboard-recent-item>i{color:var(--orange,#e05314)}',
+      '.personal-attendance-row{background:#17110b;border-color:#4a3220}',
+      '.personal-attendance-row strong{color:var(--orange2,#ff8a4c)}',
+      '.personal-attendance-row strong[data-status="absent"]{color:var(--muted,#c9b299)}',
+      '.settings-search-wrap>span{color:var(--orange2,#ff8a4c)}',
+      '.settings-search-wrap input:focus{border-color:var(--orange,#e05314);outline:2px solid rgba(224,83,20,.55);outline-offset:1px}',
+      '.settings-admin-grid button span{color:var(--orange2,#ff8a4c)}',
+      '.settings-admin-grid button:hover,.settings-admin-grid button:focus-visible{border-color:var(--orange,#e05314);color:var(--cream,#ebd7c2)}',
       // Item de navegação atual (aria-current sincronizado abaixo).
-      '#bottomNav button[aria-current="page"],#sideNav button[aria-current="page"]{color:var(--blue2,#7db4ff)}'
+      '#bottomNav button[aria-current="page"],#sideNav button[aria-current="page"]{color:var(--orange2,#ff8a4c)}'
     ].join('\n');
     document.head.append(style);
   }
@@ -462,26 +462,38 @@
       const searchInput = wrap.querySelector('input');
       // Seções escondidas pela busca vs. escondidas por papel/permissão:
       // buscar nunca pode reexibir uma seção que o papel não pode ver
-      // (ex.: gestão administrativa para atleta).
+      // (ex.: gestão administrativa para atleta), nem casar com texto
+      // interno escondido dentro de uma seção visível.
       const searchHidden = new Set();
       const searchOpened = new Set();
+      const ADMIN_ONLY_SECTIONS = new Set(['sfAdminTools', 'setting-project', 'sfRosterPending']);
       const normalizeSearch = value => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('pt-BR');
       const emptyState = document.createElement('p');
       emptyState.className = 'settings-search-empty';
       emptyState.textContent = 'Nenhuma configuração encontrada. Tente outra palavra.';
       emptyState.hidden = true;
       wrap.after(emptyState);
-      searchInput?.addEventListener('input', e => {
-        const q = normalizeSearch(e.target.value.trim());
+      // Só o texto visível conta: blocos [hidden] (texto interno, backup
+      // de ADM, etc.) saem da cópia antes de comparar.
+      const visibleSectionText = section => {
+        const clone = section.cloneNode(true);
+        clone.querySelectorAll('[hidden]').forEach(el => el.remove());
+        return normalizeSearch(clone.textContent);
+      };
+      const isPermissionHidden = section =>
+        ADMIN_ONLY_SECTIONS.has(section.id) ? !isAdmin()
+          : section.hidden && !searchHidden.has(section);
+      const applySettingsSearch = () => {
+        const q = normalizeSearch(searchInput?.value.trim());
         let visibleCount = 0;
         settings.querySelectorAll('details.settings-accordion, #sfMoreLinks').forEach(section => {
-          const baseHidden = section.hidden && !searchHidden.has(section);
-          const match = !q || normalizeSearch(section.textContent).includes(q);
+          const baseHidden = isPermissionHidden(section);
+          const match = !q || visibleSectionText(section).includes(q);
           if (!baseHidden && match) visibleCount += 1;
           section.hidden = baseHidden || !match;
           if (!baseHidden && !match) searchHidden.add(section);
           else searchHidden.delete(section);
-          if (q && match && !baseHidden && !section.open) {
+          if (q && match && !baseHidden && section.tagName === 'DETAILS' && !section.open) {
             section.open = true;
             searchOpened.add(section);
           }
@@ -491,14 +503,31 @@
           }
         });
         emptyState.hidden = !q || visibleCount > 0;
-      });
+      };
+      searchInput?.addEventListener('input', applySettingsSearch);
+      // Troca de conta: a busca da conta anterior não pode vazar para a
+      // próxima (era assim que seção de ADM reaparecia para atleta).
+      const resetSettingsSearch = () => {
+        if (searchInput) searchInput.value = '';
+        searchOpened.forEach(section => { section.open = false; });
+        searchOpened.clear();
+        // Devolve a visibilidade que a busca tirou; quem esconde por
+        // papel é o applySettingsSearch/syncAdminTools logo abaixo.
+        searchHidden.forEach(section => { section.hidden = false; });
+        searchHidden.clear();
+        emptyState.hidden = true;
+        syncAdminTools();
+        applySettingsSearch();
+      };
+      ['sf:app-auth-ready', 'sf:authenticated', 'sf:signed-out'].forEach(eventName =>
+        window.addEventListener(eventName, () => setTimeout(resetSettingsSearch, 0)));
     }
     if (stack && !$('sfAdminTools')) {
       const details = document.createElement('details');
       details.className = 'settings-accordion';
       details.id = 'sfAdminTools';
       details.innerHTML =
-        '<summary class="settings-summary">Gestão administrativa</summary><div class="panel"><p class="eyebrow">FERRAMENTAS DO ADMINISTRADOR</p><h3>Gerenciar o projeto</h3><div class="dashboard-shortcut-grid settings-admin-grid"><button type="button" data-go="athletes"><span>♟</span><b>Atletas</b><small>Cadastros e participantes</small></button><button type="button" data-go="trainings"><span>🏀</span><b>Treinamentos</b><small>Agenda e atividades</small></button><button type="button" data-go="attendance"><span>✓</span><b>Frequência</b><small>Lista de presença</small></button><button type="button" data-go="reports"><span>▤</span><b>Relatórios</b><small>Indicadores e exportação</small></button><button type="button" data-go="games"><span>🏆</span><b>Jogos</b><small>Partidas e resultados</small></button><button type="button" data-go="notices"><span>✦</span><b>Comunicados</b><small>Avisos do projeto</small></button></div></div>';
+        '<summary class="settings-summary">Gestão administrativa</summary><div class="panel"><p class="eyebrow">GESTÃO DA EQUIPE</p><h3>Gerenciar o projeto</h3><div class="dashboard-shortcut-grid settings-admin-grid"><button type="button" data-go="athletes"><span>♟</span><b>Atletas</b><small>Cadastros e participantes</small></button><button type="button" data-go="trainings"><span>🏀</span><b>Treinamentos</b><small>Agenda e atividades</small></button><button type="button" data-go="attendance"><span>✓</span><b>Frequência</b><small>Lista de presença</small></button><button type="button" data-go="reports"><span>▤</span><b>Relatórios</b><small>Indicadores e exportação</small></button><button type="button" data-go="games"><span>🏆</span><b>Jogos</b><small>Partidas e resultados</small></button><button type="button" data-go="notices"><span>✦</span><b>Comunicados</b><small>Avisos do projeto</small></button></div></div>';
       stack.append(details);
       // Botões gerados aqui navegam por conta própria (o data-go global
       // do index também os alcança; a navegação repetida é idempotente).

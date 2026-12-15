@@ -55,6 +55,7 @@ global.sfConfirm=async()=>true;
 const A1='11111111-1111-4111-8111-111111111111', G1='22222222-2222-4222-8222-222222222222',
       C1='33333333-3333-4333-8333-333333333333', U1='44444444-4444-4444-8444-444444444444';
 const tables={
+  athletes:[{id:A1,name:'Atleta Um'}],
   player_game_stats:[{id:'55555555-5555-4555-8555-555555555555',athlete_id:A1,game_id:G1,game_date:'2026-12-10',points:12,assists:3,rebounds:5,steals:1,blocks:0,fouls:2,field_goals_made:5,field_goals_attempted:9,threes_made:2,threes_attempted:4,created_at:'2026-12-10T20:00:00Z'}],
   physical_assessments:[],training_plans:[],competitions:[{id:C1,title:'Copa Santa Força',season:'2026',format:'Pontos corridos',status:'Em andamento',teams:['Santa Força'],created_at:'2026-12-01T00:00:00Z'}],
   sf_reminders:[{id:'66666666-6666-4666-8666-666666666666',title:'Levar garrafa',kind:'Treinamento',remind_at:new Date().toISOString(),body:'',related:'',athlete_id:null,created_by:U1,created_at:new Date().toISOString()},
@@ -63,6 +64,7 @@ const tables={
   games:[{id:G1,opponent:'Rival FC',game_date:'2026-12-14',game_time:'19:00',place:'Quadra',home_score:null,away_score:null,competition_id:null,status:'Agendada',current_period:'',live_base_home:null,live_base_away:null}],
 };
 let failPlans=false,failExerciseInsert=false; const failTables=new Set(); const removedFiles=[]; let signedCalls=0,uploadCalls=0;
+const upsertAttempts=[]; // {table,id} de cada tentativa (inclusive recusada)
 global.SF_DATA={
   _net(){if(!online)throw new Error('TypeError: Failed to fetch')},
   async list(table,opts={}){let rows=(tables[table]||[]).slice();
@@ -73,7 +75,7 @@ global.SF_DATA={
     if(opts.limit!=null)rows=rows.slice(offset,offset+opts.limit);
     else if(offset)rows=rows.slice(offset);
     return rows.map(r=>({...r}))},
-  async upsert(table,row){this._net();if(failTables.has(table)){const e=new Error('recusado '+table);e.code='42501';throw e}if(table==='exercise_library'&&failExerciseInsert){const e=new Error('upsert recusado');e.code='42501';throw e}if(table==='training_plans'&&failPlans){const e=new Error('permission denied');e.code='42501';throw e}
+  async upsert(table,row){this._net();upsertAttempts.push({table,id:row&&row.id});if(failTables.has(table)){const e=new Error('recusado '+table);e.code='42501';throw e}if(table==='exercise_library'&&failExerciseInsert){const e=new Error('upsert recusado');e.code='42501';throw e}if(table==='training_plans'&&failPlans){const e=new Error('permission denied');e.code='42501';throw e}
     const i=tables[table].findIndex(r=>r.id===row.id);if(i>=0)tables[table][i]={...row};else tables[table].push({...row});return[row]},
   async insert(table,row){this._net();if(table==='exercise_library'&&failExerciseInsert){const e=new Error('insert recusado');e.code='42501';throw e}tables[table].push({...row});return[row]},
   async update(table,id,changes){this._net();const r=tables[table].find(x=>x.id===id);if(!r){const e=new Error('no rows');e.code='SF_NO_ROWS';throw e}Object.assign(r,changes);return{...r}},
@@ -336,6 +338,167 @@ async function clickAction(action,dataset={}){const b={dataset:{sfAction:action,
   assert.strictEqual(tables.sf_reminders.filter(r=>r.title==='Vivo legado').length,1,'sem marcador nao duplica lembrete');
   assert.strictEqual(tables.competitions.filter(c=>c.title==='Copa dup').length,1,'sem marcador nao duplica competicao');
   console.log('12 legado idempotente OK');
+
+  // 13 fila obsoleta: flush confere o servidor antes de aplicar
+  const pendingStoreKey='sf-modules-pending-v1:'+U1, failedStoreKey='sf-modules-failed-v1:'+U1;
+  const queueOps=ops=>store.set(pendingStoreKey,JSON.stringify(ops));
+  const failedList=()=>JSON.parse(store.get(failedStoreKey)||'[]');
+  async function discardAllFailed(){for(const op of failedList())await clickAction('discard-failed',{id:op.qid});await sleep(20)}
+  assert.strictEqual(tables.games[0].status,'Encerrada','pré-condição: jogo finalizado');
+  const eventsBefore13=tables.game_score_events.length;
+  queueOps([
+    {op:'upsert',table:'game_score_events',row:{id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01',game_id:G1,side:'home',points:2,period:'4º quarto',recorded_by:U1},label:'ponto do placar ao vivo',qid:'op-ponto-obsoleto',queuedAt:new Date().toISOString()},
+    {op:'update',table:'games',id:G1,changes:{home_score:7,away_score:2,current_period:'4º quarto',status:'Ao vivo'},label:'placar no evento',qid:'op-espelho-obsoleto',queuedAt:new Date().toISOString()},
+  ]);
+  await window.SF_MODULES_CLOUD.flush(); await sleep(20);
+  assert.strictEqual(tables.games[0].status,'Encerrada','espelho pendente NÃO reabriu jogo finalizado');
+  assert.strictEqual(tables.games[0].home_score,5,'resultado final intacto');
+  assert.strictEqual(tables.game_score_events.length,eventsBefore13,'ponto pendente não entrou em jogo finalizado');
+  assert.strictEqual(window.SF_MODULES_CLOUD.pending(),0,'obsoletas saíram da fila');
+  assert.strictEqual(window.SF_MODULES_CLOUD.failed(),2,'obsoletas viraram falha visível');
+  assert(failedList().every(op=>op.errorCode==='SF_OBSOLETE'),'falhas marcadas como obsoletas');
+  assert(toasts.some(t=>t.includes('ficou obsoleta')),'aviso honesto de obsolescência');
+  // "Tentar de novo" sem confirmar o conflito não reaplica nada
+  global.sfConfirm=async()=>false;
+  await clickAction('retry-failed',{id:'op-espelho-obsoleto'}); await sleep(20);
+  assert.strictEqual(tables.games[0].status,'Encerrada','retry sem confirmação não reabriu o jogo');
+  assert.strictEqual(window.SF_MODULES_CLOUD.failed(),2,'obsoleta continua na lista de falhas');
+  global.sfConfirm=async()=>true;
+  await discardAllFailed();
+  assert.strictEqual(window.SF_MODULES_CLOUD.failed(),0,'falhas descartadas');
+  console.log('13a placar obsoleto não ressuscita jogo OK');
+
+  // registro já confirmado e apagado em outro aparelho não é recriado
+  await submit('plan',{title:'Plano diário',position:'Ala',goal:'Defesa',frequency:'2',sessions:'x',drills:[]});
+  const diarioRow={...tables.training_plans.find(x=>x.title==='Plano diário')};
+  assert(diarioRow.id,'plano gravado online');
+  tables.training_plans=tables.training_plans.filter(x=>x.id!==diarioRow.id); // apagado em outro aparelho
+  queueOps([{op:'upsert',intent:'create',table:'training_plans',row:diarioRow,label:'Plano',qid:'op-recriar-apagado',queuedAt:new Date().toISOString()}]);
+  await window.SF_MODULES_CLOUD.flush(); await sleep(20);
+  assert(!tables.training_plans.some(x=>x.id===diarioRow.id),'apagado NÃO foi recriado pelo flush');
+  assert.strictEqual(window.SF_MODULES_CLOUD.failed(),1,'recriação virou falha obsoleta');
+  await discardAllFailed();
+  console.log('13b registro apagado não é recriado OK');
+
+  // lembrete vencido na fila, exclusão já cumprida e competição apagada
+  queueOps([
+    {op:'upsert',intent:'create',table:'sf_reminders',row:{id:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb01',title:'Lembrete velho da fila',kind:'Outro',remind_at:new Date().toISOString(),body:'',related:'',athlete_id:null,created_by:U1},label:'Lembrete',qid:'op-lembrete-vencido',queuedAt:new Date(Date.now()-25*3600*1000).toISOString()},
+    {op:'remove',table:'competitions',id:'cccccccc-cccc-4ccc-8ccc-cccccccccc01',label:'Competição',qid:'op-excluir-ja-apagado',queuedAt:new Date().toISOString()},
+    {op:'update',table:'games',id:G1,changes:{competition_id:'dddddddd-dddd-4ddd-8ddd-dddddddddd01'},baseCompetitionId:C1,label:'vínculo partida-competição',qid:'op-vinculo-apagado',queuedAt:new Date().toISOString()},
+  ]);
+  await window.SF_MODULES_CLOUD.flush(); await sleep(20);
+  assert(!tables.sf_reminders.some(r=>r.title==='Lembrete velho da fila'),'lembrete vencido na fila não reviveu');
+  assert.strictEqual(tables.games[0].competition_id,C1,'vínculo com competição apagada não aplicado');
+  assert.strictEqual(window.SF_MODULES_CLOUD.pending(),0,'fila esvaziou');
+  assert.strictEqual(window.SF_MODULES_CLOUD.failed(),2,'só lembrete e vínculo falharam (exclusão já cumprida concluiu)');
+  await discardAllFailed();
+  console.log('13c lembrete vencido/vínculo obsoleto/exclusão cumprida OK');
+
+  // início de placar pendente em jogo finalizado; espelho recalculado
+  queueOps([{op:'update',table:'games',id:G1,changes:{status:'Ao vivo',current_period:'1º quarto',live_base_home:5,live_base_away:2,home_score:5,away_score:2},label:'início do placar ao vivo',qid:'op-inicio-obsoleto',queuedAt:new Date().toISOString()}]);
+  await window.SF_MODULES_CLOUD.flush(); await sleep(20);
+  assert.strictEqual(tables.games[0].status,'Encerrada','início pendente não reabriu jogo finalizado');
+  assert.strictEqual(window.SF_MODULES_CLOUD.failed(),1,'início obsoleto virou falha');
+  await discardAllFailed();
+  Object.assign(tables.games[0],{status:'Ao vivo',live_base_home:0,live_base_away:0,home_score:3,away_score:0,current_period:'2º quarto'});
+  queueOps([{op:'update',table:'games',id:G1,changes:{home_score:3,away_score:0,current_period:'1º quarto',status:'Ao vivo'},label:'placar no evento',qid:'op-espelho-velho',queuedAt:new Date().toISOString()}]);
+  await window.SF_MODULES_CLOUD.flush(); await sleep(20);
+  assert.strictEqual(tables.games[0].home_score,5,'espelho recalculado da base+eventos, sem total velho');
+  assert.strictEqual(tables.games[0].away_score,2,'espelho visitante recalculado');
+  assert.strictEqual(tables.games[0].current_period,'2º quarto','período atual do servidor preservado');
+  Object.assign(tables.games[0],{status:'Encerrada',live_base_home:null,live_base_away:null,home_score:5,away_score:2});
+  console.log('13d início obsoleto + espelho recalculado OK');
+
+  // criação nova aplica; mesma operação de novo não duplica nem sobrescreve edição
+  const copaFlush={id:'eeeeeeee-eeee-4eee-8eee-eeeeeeeeee01',title:'Copa Flush',season:'2026',format:'Amistosos',status:'Programada',teams:['Santa Força']};
+  queueOps([{op:'upsert',intent:'create',table:'competitions',row:copaFlush,label:'Competição',qid:'op-copa-flush',queuedAt:new Date().toISOString()}]);
+  await window.SF_MODULES_CLOUD.flush(); await sleep(20);
+  assert.strictEqual(tables.competitions.filter(c=>c.id===copaFlush.id).length,1,'criação pendente aplicou');
+  queueOps([{op:'upsert',intent:'create',table:'competitions',row:copaFlush,label:'Competição',qid:'op-copa-flush-2',queuedAt:new Date().toISOString()}]);
+  await window.SF_MODULES_CLOUD.flush(); await sleep(20);
+  assert.strictEqual(tables.competitions.filter(c=>c.id===copaFlush.id).length,1,'mesma criação não duplicou');
+  assert.strictEqual(window.SF_MODULES_CLOUD.failed(),0,'já aplicada conclui sem falha');
+  queueOps([{op:'upsert',intent:'create',table:'competitions',row:{...copaFlush,title:'Título velho'},label:'Competição',qid:'op-copa-conflito',queuedAt:new Date().toISOString()}]);
+  await window.SF_MODULES_CLOUD.flush(); await sleep(20);
+  assert.strictEqual(tables.competitions.find(c=>c.id===copaFlush.id).title,'Copa Flush','edição atual não foi sobrescrita');
+  assert.strictEqual(window.SF_MODULES_CLOUD.failed(),1,'conflito virou falha obsoleta');
+  await discardAllFailed();
+  console.log('13e criação idempotente/conflito OK');
+
+  // 14 UUID estável por formulário: erro + retentativa = mesmo id, 1 registro
+  const attemptsFor=table=>upsertAttempts.filter(a=>a.table===table).map(a=>a.id);
+  async function stableDraft(kind,data,table,countFn){
+    failTables.add(table);
+    const before=countFn();
+    await submit(kind,data);
+    assert.strictEqual(countFn(),before,kind+' recusado não gravou');
+    failTables.delete(table);
+    await submit(kind,data);
+    assert.strictEqual(countFn(),before+1,kind+' retentativa gravou uma vez');
+    const attempts=attemptsFor(table);
+    assert.strictEqual(attempts[attempts.length-1],attempts[attempts.length-2],kind+' reutilizou o mesmo UUID na retentativa');
+    return attempts[attempts.length-1];
+  }
+  await stableDraft('stats',{athleteId:A1,date:'2026-12-14',pts:'9',ast:'1',reb:'2',stl:'0',blk:'0',fouls:'0',fgm:'4',fga:'7',tpm:'1',tpa:'2',gameId:G1},'player_game_stats',()=>tables.player_game_stats.length);
+  await stableDraft('assessment',{athleteId:A1,date:'2026-12-14',height:'181',weight:'76',wingspan:'',vertical:'',sprint:'',agility:'',notes:''},'physical_assessments',()=>tables.physical_assessments.length);
+  const planDraftId=await stableDraft('plan',{title:'Plano estável',position:'Pivô',goal:'Defesa',frequency:'3',sessions:'rotina',drills:[]},'training_plans',()=>tables.training_plans.length);
+  await stableDraft('competition',{title:'Copa Estável',season:'2026',format:'Amistosos',status:'Programada',teams:'Santa Força'},'competitions',()=>tables.competitions.length);
+  await stableDraft('gallery-video',{title:'Vídeo estável',url:'https://youtu.be/estavel'},'team_media',()=>tables.team_media.length);
+  await stableDraft('reminder',{title:'Lembrete estável',kind:'Outro',date:new Date(Date.now()+12*3600*1000).toISOString().slice(0,10),time:'10:00',related:'',athleteId:'',body:''},'sf_reminders',()=>tables.sf_reminders.length);
+  // depois do sucesso, o próximo envio é registro novo (UUID novo)
+  const plansBefore14=tables.training_plans.length;
+  await submit('plan',{title:'Plano estável',position:'Pivô',goal:'Defesa',frequency:'3',sessions:'rotina',drills:[]});
+  assert.strictEqual(tables.training_plans.length,plansBefore14+1,'novo envio após sucesso cria outro registro');
+  const planAttempts=attemptsFor('training_plans');
+  assert.notStrictEqual(planAttempts[planAttempts.length-1],planDraftId,'UUID do rascunho limpo após sucesso');
+  console.log('14 UUID estável por formulário OK');
+
+  // 15 galeria/documentos: retry reaproveita upload+id; trocar limpa órfão
+  const lastChangeHandler=id=>{const ls=registry.get(id).listeners.change||[];return ls[ls.length-1]};
+  window.sfModulesV21.render('documents');
+  const docHandler=lastChangeHandler('sfDocumentFile');
+  const ataFile=new File(['conteudo da ata'],'ata.pdf',{type:'application/pdf'});
+  failTables.add('team_documents');
+  const upBefore15=uploadCalls,removedBefore15=removedFiles.length,docsBefore15=tables.team_documents.length;
+  await docHandler({target:{files:[ataFile],value:'x'}}); await sleep(20);
+  assert.strictEqual(uploadCalls,upBefore15+1,'documento subiu uma vez');
+  assert.strictEqual(tables.team_documents.length,docsBefore15,'registro recusado não gravou');
+  assert.strictEqual(removedFiles.length,removedBefore15,'arquivo NÃO foi apagado na falha do registro');
+  assert(toasts.some(t=>t.includes('MESMO documento')),'aviso para selecionar o mesmo documento');
+  failTables.delete('team_documents');
+  await docHandler({target:{files:[ataFile],value:'x'}}); await sleep(20);
+  assert.strictEqual(uploadCalls,upBefore15+1,'retentativa não subiu o documento de novo');
+  assert.strictEqual(tables.team_documents.filter(d=>d.file_name==='ata.pdf').length,1,'documento gravado uma única vez');
+  const docAttempts=attemptsFor('team_documents');
+  assert.strictEqual(docAttempts[docAttempts.length-1],docAttempts[docAttempts.length-2],'mesmo UUID do documento na retentativa');
+  console.log('15a documento reaproveita upload OK');
+
+  window.sfModulesV21.render('gallery');
+  const galHandler=lastChangeHandler('sfGalleryFile');
+  const fotoA=new File(['img-a'],'treino-a.png',{type:'image/png'});
+  const fotoB=new File(['img-b'],'treino-b.png',{type:'image/png'});
+  failTables.add('team_media');
+  const upBefore15b=uploadCalls;
+  await galHandler({target:{files:[fotoA],value:'x'}}); await sleep(20);
+  assert.strictEqual(uploadCalls,upBefore15b+1,'foto A subiu uma vez');
+  assert(!tables.team_media.some(m=>m.caption==='treino-a.png'),'foto A sem registro confirmado');
+  await galHandler({target:{files:[fotoB],value:'x'}}); await sleep(20);
+  assert.strictEqual(uploadCalls,upBefore15b+2,'foto B subiu');
+  assert(removedFiles.includes('gallery/fake-treino-a.jpg'),'órfão da foto A limpo ao trocar de arquivo');
+  assert(!tables.team_media.some(m=>m.caption==='treino-b.png'),'foto B ainda sem registro');
+  failTables.delete('team_media');
+  await galHandler({target:{files:[fotoB],value:'x'}}); await sleep(20);
+  assert.strictEqual(uploadCalls,upBefore15b+2,'retentativa da foto B não subiu de novo');
+  assert.strictEqual(tables.team_media.filter(m=>m.caption==='treino-b.png').length,1,'foto B gravada uma única vez');
+  const mediaAttempts=attemptsFor('team_media');
+  assert.strictEqual(mediaAttempts[mediaAttempts.length-1],mediaAttempts[mediaAttempts.length-2],'mesmo UUID da foto na retentativa');
+  console.log('15b galeria reaproveita upload + limpa órfão OK');
+
+  // 16 limpezas: caso morto ask-assistant e reset duplicado
+  const modulesSource=fs.readFileSync(__dirname+'/modules-v21.js','utf8');
+  assert(!modulesSource.includes('ask-assistant'),'ask-assistant removido (sem botão)');
+  assert.strictEqual((modulesSource.match(/cloudState\.userKey!==userKey/g)||[]).length,1,'reset de conta sem linha duplicada');
+  console.log('16 limpezas OK');
 
   console.log('\nTODOS OS TESTES PASSARAM');
 })().catch(e=>{console.error('FALHOU:',e);process.exit(1)});

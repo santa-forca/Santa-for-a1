@@ -61,6 +61,8 @@ create table if not exists public.conversation_members (
   left_at timestamptz,
   primary key (conversation_id, user_id)
 );
+alter table public.conversation_members add column if not exists joined_at timestamptz not null default now();
+alter table public.conversation_members add column if not exists left_at timestamptz;
 create index if not exists conversation_members_user_idx
   on public.conversation_members (user_id);
 
@@ -137,7 +139,9 @@ $$;
 create or replace function public.sf_chat_can_write(target uuid)
 returns boolean language sql stable security definer set search_path = public
 as $$
-  select target is not null and auth.uid() is not null and (
+  select target is not null and auth.uid() is not null
+    and exists (select 1 from public.profiles where user_id = auth.uid())
+    and (
     target = '00000000-0000-0000-0000-000000000001'::uuid
     or public.sf_is_conversation_member(target)
   );
@@ -325,7 +329,7 @@ revoke all on public.conversation_members from public, anon;
 revoke all on public.messages from public, anon;
 grant select, insert, update, delete on public.conversations to authenticated;
 grant select, insert, update, delete on public.conversation_members to authenticated;
-grant select, insert, delete on public.messages to authenticated;
+grant select, insert on public.messages to authenticated; -- sem hard delete: exclusão é soft (deleted_at)
 -- Editar/excluir (soft) só mexe nestas colunas: ninguém move a mensagem
 -- de conversa nem troca o remetente pelo cliente.
 revoke update on public.messages from authenticated;
@@ -371,10 +375,9 @@ create policy sf_sender_update_message on public.messages
   using (sender_id = auth.uid())
   with check (sender_id = auth.uid());
 
+-- Sem hard delete pelo cliente: a UI exclui de forma soft (deleted_at)
+-- e remove o anexo; apagar a linha deixaria o anexo órfão no bucket.
 drop policy if exists sf_sender_delete_message on public.messages;
-create policy sf_sender_delete_message on public.messages
-  for delete to authenticated
-  using (sender_id = auth.uid() or public.is_sf_admin());
 
 -- Fecha a leitura ampla de profiles criada para o chat antigo; nomes do
 -- chat agora vêm das RPCs acima (só nome/papel).

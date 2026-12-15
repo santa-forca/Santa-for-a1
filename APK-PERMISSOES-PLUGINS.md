@@ -1,6 +1,11 @@
 # APK — Permissões e Plugins (auditoria)
 
-App: **Santa Força** (`br.com.santaforca.app`) · Pasta auditada: `~/workspace/santa-fossa`
+> **HISTÓRICO (14/12/2026):** foto de um momento anterior. `config.xml`,
+> `cordova.js`/`cordova_plugins.js` e a pasta `res/` já foram apagados do
+> repositório e não vão mais no APK (allowlist do workflow). Não usar
+> como descrição do estado atual.
+
+App: **Santa Força** (`br.com.santaforca.app`) · Pasta auditada: `~/workspace/santa-forca/repo`
 Data da foto auditada: 2026-12-14 (arquivos estavam sendo alterados por agentes em
 paralelo durante a auditoria; `config.xml` surgiu no meio dela e foi incluído).
 Nenhum código foi editado por esta auditoria — só este relatório.

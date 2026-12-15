@@ -23,9 +23,11 @@
  * e os rascunhos ficam no localStorage DESTE aparelho, por conta+conversa
  * (sf-chat-last-read:v1:<uid> / sf-chat-drafts:v1:<uid>). A contagem em si
  * é sempre recalculada no servidor a partir desse cursor — por isso o
- * badge sobrevive a fechar/abrir o app. Limite honesto: em outro aparelho
- * (ou após limpar os dados do app) não há cursor salvo e o histórico de
- * terceiros conta como não lido até a conversa ser aberta; sincronizar o
+ * badge sobrevive a fechar/abrir o app. Mensagem anterior à entrada na
+ * conversa (conversation_members.joined_at) nunca conta como não lida.
+ * Limite honesto: em outro aparelho (ou após limpar os dados do app) não
+ * há cursor salvo e o histórico posterior à entrada conta como não lido
+ * até a conversa ser aberta; sincronizar o
  * last_read entre aparelhos exigiria coluna nova no servidor
  * (ex.: conversation_members.last_read_at/last_read_id + RPC), que NÃO é
  * fingida aqui.
@@ -253,6 +255,7 @@
     contactsLoaded: false,
     unreadByConv: new Map(),
     lastReadByConv: new Map(),  // conv -> {created_at, id} (persistido)
+    joinedAtByConv: new Map(),  // conv -> joined_at (piso das não lidas)
     draftsByConv: new Map(),    // conv -> texto (persistido)
     editDrafts: new Map(),      // messageId -> texto de edição em andamento
     filesByConv: new Map(),     // conv -> File aguardando envio (memória)
@@ -273,37 +276,43 @@
     realtimeRetryDelay: 5000,   // backoff 5s -> 10s -> ... -> 60s
     realtimeGeneration: 0,      // invalida assinatura de sessão anterior
     pendingIds: new Map(),  // conv -> {id, fingerprint} do envio em aberto
-    signedUrls: new Map()   // path -> {url, at}
+    signedUrls: new Map(),  // "<uid>:<path>" -> {url, at, uid} (limpo no stop)
+    sessionGeneration: 0,   // sobe a cada stop(): invalida operação em voo
+    startingGeneration: null, // geração cuja carga inicial ainda roda
+    refreshAfterInitial: false // SUBSCRIBED chegou durante a carga inicial
   };
 
   /* ---------- estilos mínimos dos itens novos (tema existente) ---------- */
   const style = document.createElement("style");
   style.textContent = `
     .sf-direct-item{display:flex;align-items:center;gap:10px;width:100%;text-align:left;
-      background:#12161d;border:1px solid #25456d;border-radius:12px;padding:11px 12px;
-      margin:0 0 8px;color:#fff;cursor:pointer}
-    .sf-direct-item:hover{border-color:#4f96f4}
+      background:#17110b;border:1px solid #4a3220;border-radius:12px;padding:11px 12px;
+      margin:0 0 8px;color:#ebd7c2;cursor:pointer}
+    .sf-direct-item:hover{border-color:#ff8a4c}
     .sf-direct-item .chat-avatar{flex:0 0 auto}
     .sf-direct-item b{display:block;font-size:14px}
-    .sf-direct-item small{color:#9db8d8}
-    .sf-direct-unread{margin-left:auto;background:#2563eb;color:#fff;border-radius:20px;
+    .sf-direct-item small{color:#c9b299}
+    .sf-direct-unread{margin-left:auto;background:#e05314;color:#fff;border-radius:20px;
       min-width:20px;height:20px;display:inline-flex;align-items:center;justify-content:center;
       font-size:11px;padding:0 6px}
-    .sf-chat-status{padding:8px 12px;font-size:11px;color:#9db8d8}
-    .sf-demo-banner{border:1px dashed #4f96f4;background:#0d1b30;color:#dbeafe;
+    .sf-chat-status{padding:8px 12px;font-size:11px;color:#c9b299}
+    .sf-demo-banner{border:1px dashed #ff8a4c;background:#24180f;color:#ebd7c2;
       border-radius:12px;padding:10px 12px;font-size:12px;line-height:1.5;margin:0 0 4px}
-    .sf-demo-banner b{display:block;color:#93c5fd;letter-spacing:.04em}
+    .sf-demo-banner b{display:block;color:#ff8a4c;letter-spacing:.04em}
     .sf-chat-chip{display:flex;align-items:center;gap:8px;margin:0 10px 8px;padding:8px 10px;
-      border:1px solid #25456d;border-radius:10px;background:#12161d;color:#dbeafe;font-size:12px}
-    .sf-chat-chip button{margin-left:auto;background:none;border:0;color:#93c5fd;cursor:pointer}
-    .sf-chat-more{display:block;margin:4px auto 10px;background:#12161d;color:#93c5fd;
-      border:1px solid #25456d;border-radius:20px;padding:7px 14px;cursor:pointer;font-size:12px}
-    .sf-chat-nav-badge{position:absolute;top:2px;right:calc(50% - 20px);background:#2563eb;
+      border:1px solid #4a3220;border-radius:10px;background:#17110b;color:#ebd7c2;font-size:12px}
+    .sf-chat-chip button{margin-left:auto;background:none;border:0;color:#ff8a4c;cursor:pointer}
+    .sf-chat-more{display:block;margin:4px auto 10px;background:#17110b;color:#ff8a4c;
+      border:1px solid #4a3220;border-radius:20px;padding:7px 14px;cursor:pointer;font-size:12px}
+    .sf-chat-nav-badge{position:absolute;top:2px;right:calc(50% - 20px);background:#e05314;
       color:#fff;border-radius:20px;min-width:17px;height:17px;font-size:11px;
       display:inline-flex;align-items:center;justify-content:center;padding:0 4px}
-    .sf-tab-unread{background:#2563eb;color:#fff;border-radius:20px;min-width:18px;
+    .sf-tab-unread{background:#e05314;color:#fff;border-radius:20px;min-width:18px;
       height:18px;display:inline-flex;align-items:center;justify-content:center;
       font-size:10px;padding:0 5px;margin-left:6px;vertical-align:middle}
+    .sf-attachment-error{display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+      color:#fca5a5;font-size:12px}
+    .sf-attachment-error .sf-chat-more{margin:0}
     #navChat{position:relative}`;
   document.head.append(style);
 
@@ -325,41 +334,89 @@
     return el;
   }
 
+  /* ---------- vínculo de sessão (troca de conta) ----------
+     Toda operação assíncrona captura {uid, generation} no início e só
+     grava em estado/tela se, ao voltar de cada await, a conta continuar
+     sendo a mesma e nenhum stop() (logout/troca/demo) tiver acontecido.
+     Resultado de conta antiga é descartado em silêncio (SF_STALE_SESSION),
+     nunca pintado nem persistido na sessão nova. */
+  function captureSession() {
+    const acc = account();
+    if (!acc || acc.demo || state.demoActive) return null;
+    return { uid: acc.id, generation: state.sessionGeneration };
+  }
+  function isCurrentSession(session) {
+    return !!session && session.generation === state.sessionGeneration &&
+      account()?.id === session.uid && !account()?.demo && !state.demoActive &&
+      (state.startedFor === session.uid || state.startedFor === null);
+  }
+  function staleSessionError() {
+    const error = new Error(
+      "A conta mudou durante a operação; o resultado da conta anterior foi descartado.");
+    error.code = "SF_STALE_SESSION";
+    return error;
+  }
+  function isStaleSession(error, session) {
+    return error?.code === "SF_STALE_SESSION" ||
+      (!!session && !isCurrentSession(session));
+  }
+  function assertCurrentSession(session) {
+    if (!isCurrentSession(session)) throw staleSessionError();
+  }
+
   /* ---------- Supabase ---------- */
-  async function client() {
-    if (!account() || account().demo) throw new Error("Entre com uma conta autenticada para usar o chat.");
+  async function client(session) {
+    const acc = account();
+    if (!acc || acc.demo) throw new Error("Entre com uma conta autenticada para usar o chat.");
+    const expected = session || { uid: acc.id, generation: state.sessionGeneration };
+    if (acc.id !== expected.uid) throw staleSessionError();
     if (!window.SF_AUTH?.getClient) throw new Error("Cliente Supabase indisponível. Recarregue o aplicativo.");
     const sb = await window.SF_AUTH.getClient();
     if (!sb?.from) throw new Error("Cliente Supabase indisponível. Recarregue o aplicativo.");
+    /* getClient é assíncrono: se a conta trocou no meio, este cliente
+       já responde pela sessão nova — não entrega para a operação antiga. */
+    assertCurrentSession(expected);
     return sb;
   }
-  async function rpc(name, args) {
-    const sb = await client();
+  async function rpc(name, args, session) {
+    const expected = session || captureSession();
+    const sb = await client(expected);
+    assertCurrentSession(expected);
     const { data, error } = await sb.rpc(name, args || {});
     if (error) throw error;
+    assertCurrentSession(expected);
     return data;
   }
 
-  async function loadProfiles(ids) {
+  async function loadProfiles(ids, session) {
+    const expected = session || captureSession();
+    if (!expected || !isCurrentSession(expected)) return;
     const missing = [...new Set(ids || [])].filter(id => id && !state.profiles.has(id));
     if (!missing.length) return;
     try {
-      const rows = await rpc("sf_chat_profiles", { p_ids: missing });
+      const rows = await rpc("sf_chat_profiles", { p_ids: missing }, expected);
+      assertCurrentSession(expected);
       (rows || []).forEach(r => state.profiles.set(r.user_id, r));
-    } catch {
+    } catch (error) {
+      if (isStaleSession(error, expected)) return;
       /* Migração pendente ou RLS: tenta leitura direta (pode vir parcial);
          sem nome, a UI usa rótulo genérico honesto. */
       try {
-        const sb = await client();
+        const sb = await client(expected);
+        assertCurrentSession(expected);
         const { data } = await sb.from("profiles")
           .select("user_id,display_name,full_name,nickname,role").in("user_id", missing);
+        assertCurrentSession(expected);
         (data || []).forEach(r => state.profiles.set(r.user_id, r));
-      } catch { /* segue sem nomes */ }
+      } catch { /* segue sem nomes (ou conta trocou: nada é gravado) */ }
     }
   }
 
-  async function loadContacts() {
-    const rows = await rpc("sf_chat_contacts");
+  async function loadContacts(session) {
+    const expected = session || captureSession();
+    if (!expected) throw staleSessionError();
+    const rows = await rpc("sf_chat_contacts", {}, expected);
+    assertCurrentSession(expected);
     state.contacts = Array.isArray(rows) ? rows : [];
     state.contacts.forEach(r => state.profiles.set(r.user_id, r));
     state.contactsLoaded = true;
@@ -392,12 +449,13 @@
     });
   }
   function persistLastRead() {
-    if (!state.startedFor || isDemo()) return;
+    /* Só persiste sob a conta dona do estado em memória. */
+    if (!state.startedFor || isDemo() || account()?.id !== state.startedFor) return;
     writeLocalJson(lastReadKey(state.startedFor),
       Object.fromEntries(state.lastReadByConv));
   }
   function persistDrafts() {
-    if (!state.startedFor || isDemo()) return;
+    if (!state.startedFor || isDemo() || account()?.id !== state.startedFor) return;
     writeLocalJson(draftsKey(state.startedFor),
       Object.fromEntries(state.draftsByConv));
   }
@@ -414,18 +472,27 @@
   /* Descobre grupo + directs de que a conta participa (memberships), para
      contar não lidas e mapear o badge de cada contato da lista — mesmo
      sem nunca ter aberto aquela conversa neste aparelho. */
-  async function discoverConversations() {
-    const sb = await client();
-    const uid = account().id;
+  async function discoverConversations(session) {
+    const expected = session || captureSession();
+    if (!expected) throw staleSessionError();
+    const uid = expected.uid;
+    const sb = await client(expected);
+    assertCurrentSession(expected);
     const { data: memberships, error } = await sb.from("conversation_members")
-      .select("conversation_id").eq("user_id", uid).is("left_at", null);
+      .select("conversation_id,joined_at").eq("user_id", uid).is("left_at", null);
     if (error) throw error;
+    assertCurrentSession(expected);
+    (memberships || []).forEach(m => {
+      if (m.joined_at) state.joinedAtByConv.set(m.conversation_id, m.joined_at);
+    });
     const ids = [...new Set((memberships || []).map(m => m.conversation_id))];
     ids.forEach(id => registerConversation(id));
     if (ids.length) {
+      assertCurrentSession(expected);
       const { data: convs, error: convError } = await sb.from("conversations")
         .select("id,kind,direct_key").in("id", ids);
       if (convError) throw convError;
+      assertCurrentSession(expected);
       const unresolved = [];
       (convs || []).forEach(c => {
         if (c.kind !== "direct") return;
@@ -435,56 +502,154 @@
       });
       if (unresolved.length) {
         /* direct_key ausente (conversa antiga): resolve pelo outro membro. */
+        assertCurrentSession(expected);
         const { data: members } = await sb.from("conversation_members")
           .select("conversation_id,user_id").in("conversation_id", unresolved)
           .is("left_at", null);
+        assertCurrentSession(expected);
         (members || []).forEach(m => {
           if (m.user_id !== uid) registerConversation(m.conversation_id, m.user_id);
         });
       }
     }
+    assertCurrentSession(expected);
     return [...state.knownConvs];
   }
-  async function countUnread(conversationId) {
-    const sb = await client();
+  async function countUnread(conversationId, session) {
+    const expected = session || captureSession();
+    if (!expected) throw staleSessionError();
+    const sb = await client(expected);
     let q = sb.from("messages").select("id", { count: "exact", head: true })
       .eq("conversation_id", conversationId)
-      .neq("sender_id", account().id)
-      .is("deleted_at", null);
+      .neq("sender_id", expected.uid)
+    // Piso seguro: histórico anterior à entrada não é não lido. Sem saber
+    // o joined_at, busca a membership; se não der, lança (a contagem
+    // anterior é mantida) em vez de contar o histórico inteiro.
+    let joinedAt = state.joinedAtByConv.get(conversationId);
+    if (!joinedAt) {
+      const { data: membership, error: membershipError } = await sb
+        .from("conversation_members").select("joined_at")
+        .eq("conversation_id", conversationId).eq("user_id", expected.uid)
+        .is("left_at", null).maybeSingle();
+      assertCurrentSession(expected);
+      if (membershipError) throw membershipError;
+      if (!membership?.joined_at) return 0; // não é membro: nada a contar
+      joinedAt = membership.joined_at;
+      state.joinedAtByConv.set(conversationId, joinedAt);
+    }
+    q = q.gte("created_at", joinedAt).is("deleted_at", null);
     const cursor = validCursor(state.lastReadByConv.get(conversationId));
     if (cursor) {
       q = q.or(`created_at.gt.${cursor.created_at},` +
         `and(created_at.eq.${cursor.created_at},id.gt.${cursor.id})`);
     }
+    assertCurrentSession(expected);
     const { count, error } = await q;
     if (error) throw error;
+    assertCurrentSession(expected);
     return count || 0;
   }
-  async function refreshUnreadCounts(conversationIds) {
-    const ids = conversationIds || [...state.knownConvs];
-    await Promise.all(ids.map(async id => {
-      try {
-        const count = await countUnread(id);
+  /* Contagem de não lidas de VÁRIAS conversas numa consulta só (antes era
+     uma consulta por conversa a cada refreshAll): o filtro OR monta, por
+     conversa, "desta conversa e depois do cursor dela"; voltam só os
+     conversation_id das não lidas. Teto de segurança: se as não lidas
+     passarem do teto (ex.: primeiro acesso sem cursor e histórico enorme),
+     devolve null e quem chama cai para a contagem exata por conversa —
+     o badge nunca fica aproximado. Conversas em lotes de 20 para a URL
+     do PostgREST não crescer sem limite (ADM com muitos directs). */
+  const UNREAD_BATCH_CAP = 1000;
+  async function countUnreadBatch(ids, session) {
+    if (ids.length === 1) {
+      return new Map([[ids[0], await countUnread(ids[0], session)]]);
+    }
+    const counts = new Map(ids.map(id => [id, 0]));
+    const sb = await client(session);
+    for (let i = 0; i < ids.length; i += 20) {
+      const chunk = ids.slice(i, i + 20);
+      // Piso joined_at também no lote: sem ele, histórico anterior à
+      // entrada contava como não lido. Sem joined_at conhecido, devolve
+      // null e quem chama usa a contagem exata por conversa.
+      if (chunk.some(id => !state.joinedAtByConv.get(id))) return null;
+      const orParts = chunk.map(id => {
+        const cursor = validCursor(state.lastReadByConv.get(id));
+        const joinedAt = state.joinedAtByConv.get(id);
+        return cursor
+          ? `and(conversation_id.eq.${id},created_at.gte.${joinedAt},or(created_at.gt.${cursor.created_at},` +
+            `and(created_at.eq.${cursor.created_at},id.gt.${cursor.id})))`
+          : `and(conversation_id.eq.${id},created_at.gte.${joinedAt})`;
+      });
+      assertCurrentSession(session);
+      const { data, error } = await sb.from("messages").select("conversation_id")
+        .neq("sender_id", session.uid).is("deleted_at", null)
+        .or(orParts.join(",")).limit(UNREAD_BATCH_CAP + 1);
+      if (error) throw error;
+      assertCurrentSession(session);
+      if ((data || []).length > UNREAD_BATCH_CAP) return null;
+      (data || []).forEach(row => {
+        if (counts.has(row.conversation_id)) {
+          counts.set(row.conversation_id, counts.get(row.conversation_id) + 1);
+        }
+      });
+    }
+    return counts;
+  }
+  async function refreshUnreadCounts(conversationIds, session) {
+    const expected = session || captureSession();
+    if (!expected || !isCurrentSession(expected)) return;
+    const ids = [...new Set(conversationIds || [...state.knownConvs])]
+      .filter(id => UUID_RE.test(String(id)));
+    if (!ids.length) { renderBadge(); return; }
+    try {
+      let counts = await countUnreadBatch(ids, expected);
+      if (!counts) {
+        /* Acima do teto do lote: contagem exata, uma por conversa. */
+        counts = new Map();
+        await Promise.all(ids.map(async id => {
+          counts.set(id, await countUnread(id, expected));
+        }));
+      }
+      assertCurrentSession(expected);
+      ids.forEach(id => {
+        const count = counts.get(id) || 0;
         if (count) state.unreadByConv.set(id, count);
         else state.unreadByConv.delete(id);
-      } catch { /* mantém a contagem anterior; erro de carga aparece na conversa */ }
-    }));
+      });
+    } catch (error) {
+      if (isStaleSession(error, expected)) return;
+      /* Lote falhou (rede/servidor): tenta o caminho por conversa antes
+         de desistir; o que falhar mantém a contagem anterior. */
+      await Promise.all(ids.map(async id => {
+        try {
+          const count = await countUnread(id, expected);
+          assertCurrentSession(expected);
+          if (count) state.unreadByConv.set(id, count);
+          else state.unreadByConv.delete(id);
+        } catch { /* mantém a contagem anterior desta conversa */ }
+      }));
+      if (!isCurrentSession(expected)) return;
+    }
     renderBadge();
     if (state.mode === "direct-list") renderDirectList();
   }
-  function scheduleRecount(conversationId) {
+  function scheduleRecount(conversationId, session) {
+    const expected = session || captureSession();
+    if (!expected) return;
     clearTimeout(state.recountTimers.get(conversationId));
     state.recountTimers.set(conversationId, setTimeout(() => {
       state.recountTimers.delete(conversationId);
-      refreshUnreadCounts([conversationId]).catch(() => {});
+      if (isCurrentSession(expected)) {
+        refreshUnreadCounts([conversationId], expected).catch(() => {});
+      }
     }, 600));
   }
 
   /* Busca uma página com cursor composto (created_at, id): mensagens de
      mesmo timestamp não são puladas nem repetidas entre páginas.
      Busca PAGE_SIZE+1 para saber se há página anterior de verdade. */
-  async function fetchMessages(conversationId, beforeCursor) {
-    const sb = await client();
+  async function fetchMessages(conversationId, beforeCursor, session) {
+    const expected = session || captureSession();
+    if (!expected) throw staleSessionError();
+    const sb = await client(expected);
     let q = sb.from("messages")
       .select("id,conversation_id,sender_id,body,attachment_path,attachment_mime,attachment_name,created_at,edited_at,deleted_at")
       .eq("conversation_id", conversationId)
@@ -496,20 +661,27 @@
       q = q.or(`created_at.lt.${cursor.created_at},` +
         `and(created_at.eq.${cursor.created_at},id.lt.${cursor.id})`);
     }
+    assertCurrentSession(expected);
     const { data, error } = await q;
     if (error) throw error;
+    assertCurrentSession(expected);
     const all = data || [];
     return { rows: all.slice(0, PAGE_SIZE), hasMore: all.length > PAGE_SIZE };
   }
 
-  async function loadConversation(conversationId, { older = false } = {}) {
+  async function loadConversation(conversationId, { older = false, session } = {}) {
+    const expected = session || captureSession();
+    if (!expected) throw staleSessionError();
     const seq = (state.loadSeqByConv.get(conversationId) || 0) + 1;
     state.loadSeqByConv.set(conversationId, seq);
     const before = state.messagesByConv.get(conversationId) || [];
     const snapshotIds = new Set(before.map(m => m.id));
     const cursor = older && before.length ? before[0] : null;
     if (older && !cursor) return before;
-    const { rows, hasMore } = await fetchMessages(conversationId, cursor);
+    const { rows, hasMore } = await fetchMessages(conversationId, cursor, expected);
+    /* Conta trocou durante a busca: nada desta carga entra na sessão nova
+       (a sequência também é monotônica entre sessões — ver stop()). */
+    assertCurrentSession(expected);
     /* Uma carga mais nova da mesma conversa venceu; não sobrescreve. */
     if (state.loadSeqByConv.get(conversationId) !== seq) {
       return state.messagesByConv.get(conversationId) || [];
@@ -538,7 +710,8 @@
       state.hasMoreByConv.set(conversationId, hasMore);
     }
     state.messagesByConv.set(conversationId, merged);
-    await loadProfiles(rows.map(r => r.sender_id));
+    await loadProfiles(rows.map(r => r.sender_id), expected);
+    assertCurrentSession(expected);
     return merged;
   }
 
@@ -571,7 +744,8 @@
   }
   function renderBadge() {
     /* Demo/sem conta: badge nenhum (exemplo não é mensagem não lida). */
-    const total = isDemo() || !account() ? 0 : totalUnread();
+    const total = isDemo() || !account() ||
+      (state.startedFor && account().id !== state.startedFor) ? 0 : totalUnread();
     const muted = chatNotifyMuted();
     /* Toggle "Mensagens do chat" vale para TODOS os badges: botão
        flutuante, navegação e abas (a contagem continua existindo e
@@ -607,6 +781,7 @@
      a contagem do servidor decide (conversa vazia = 0). */
   function markRead(conversationId, upToMessage) {
     if (isDemo()) return; // exemplo não gera cursor nem badge
+    if (state.startedFor && account()?.id !== state.startedFor) return;
     const list = state.messagesByConv.get(conversationId) || [];
     const latest = upToMessage || list[list.length - 1];
     const cursor = validCursor(latest);
@@ -655,47 +830,92 @@
     return d.toLocaleDateString("pt-BR");
   }
 
-  async function signedUrl(path) {
-    const cached = state.signedUrls.get(path);
-    if (cached && Date.now() - cached.at < 50 * 60 * 1000) return cached.url;
-    const sb = await client();
+  const signedUrlKey = (uid, path) => `${uid}:${path}`;
+  async function signedUrl(path, session) {
+    const expected = session || captureSession();
+    if (!expected) throw staleSessionError();
+    const key = signedUrlKey(expected.uid, path);
+    const cached = state.signedUrls.get(key);
+    if (cached && cached.uid === expected.uid &&
+        Date.now() - cached.at < 50 * 60 * 1000) return cached.url;
+    const sb = await client(expected);
+    assertCurrentSession(expected);
     const { data, error } = await sb.storage.from(BUCKET).createSignedUrl(path, 3600);
     if (error) throw error;
-    state.signedUrls.set(path, { url: data.signedUrl, at: Date.now() });
+    /* URL assinada é credencial temporária da conta que pediu: se a conta
+       trocou no meio, não cacheia nem entrega para a sessão nova. */
+    assertCurrentSession(expected);
+    if (!data?.signedUrl) throw new Error("O servidor não devolveu o link do anexo.");
+    state.signedUrls.set(key,
+      { url: data.signedUrl, at: Date.now(), uid: expected.uid });
     return data.signedUrl;
   }
 
   function renderAttachment(bubble, message) {
     if (!message.attachment_path || message.deleted_at) return;
+    const session = captureSession();
+    if (!session) return; // demo/sem conta: anexo de exemplo não existe
     const isImage = String(message.attachment_mime || "").startsWith("image/");
     const holder = document.createElement("div");
     holder.className = isImage ? "" : "chat-file-card";
-    const label = document.createElement(isImage ? "small" : "span");
-    label.textContent = "Carregando anexo…";
-    holder.append(label);
     bubble.append(holder);
-    signedUrl(message.attachment_path).then(url => {
+    /* Erro honesto com nova tentativa no design do app — nunca preso em
+       "Carregando anexo…": vale para a URL assinada falhar e para a
+       imagem não carregar (link expirado/removido no servidor). */
+    const showError = () => {
+      if (!isCurrentSession(session)) return;
       holder.innerHTML = "";
-      if (isImage) {
-        const img = document.createElement("img");
-        img.src = url; img.alt = message.attachment_name || "Imagem anexada";
-        img.className = "chat-attachment"; img.loading = "lazy";
-        img.onclick = () => window.open(url, "_blank", "noopener");
-        holder.append(img);
-      } else {
-        const icon = document.createElement("span"); icon.textContent = "📎";
-        const wrap = document.createElement("div");
-        const link = document.createElement("a");
-        link.href = url; link.target = "_blank"; link.rel = "noopener";
-        link.textContent = message.attachment_name || "Abrir arquivo";
-        const small = document.createElement("small");
-        small.textContent = "Arquivo do servidor · link temporário";
-        wrap.append(link, small);
-        holder.append(icon, wrap);
-      }
-    }).catch(() => {
-      label.textContent = "Não foi possível carregar o anexo agora.";
-    });
+      const wrap = document.createElement("div");
+      wrap.className = "sf-attachment-error";
+      const span = document.createElement("span");
+      span.textContent = "Não foi possível carregar o anexo agora.";
+      const retry = document.createElement("button");
+      retry.type = "button"; retry.className = "sf-chat-more";
+      retry.textContent = "Tentar novamente";
+      retry.onclick = () => load();
+      wrap.append(span, retry);
+      holder.append(wrap);
+    };
+    const load = () => {
+      holder.innerHTML = "";
+      const label = document.createElement(isImage ? "small" : "span");
+      label.textContent = "Carregando anexo…";
+      holder.append(label);
+      signedUrl(message.attachment_path, session).then(url => {
+        /* Troca de conta: URL da conta antiga não pinta na tela nova.
+           (Holder de uma re-renderização antiga pintar fora da tela é
+           inofensivo; a tela atual tem o próprio holder.) */
+        if (!isCurrentSession(session)) return;
+        holder.innerHTML = "";
+        if (isImage) {
+          const img = document.createElement("img");
+          img.alt = message.attachment_name || "Imagem anexada";
+          img.className = "chat-attachment"; img.loading = "lazy";
+          img.onerror = () => {
+            state.signedUrls.delete(
+              signedUrlKey(session.uid, message.attachment_path));
+            showError();
+          };
+          img.onclick = () => window.open(url, "_blank", "noopener");
+          img.src = url;
+          holder.append(img);
+        } else {
+          const icon = document.createElement("span"); icon.textContent = "📎";
+          const wrap = document.createElement("div");
+          const link = document.createElement("a");
+          link.href = url; link.target = "_blank"; link.rel = "noopener";
+          link.textContent = message.attachment_name || "Abrir arquivo";
+          const small = document.createElement("small");
+          small.textContent = "Arquivo do servidor · link temporário";
+          wrap.append(link, small);
+          holder.append(icon, wrap);
+        }
+      }).catch(error => {
+        if (isStaleSession(error, session)) return;
+        showError();
+      });
+    };
+    load();
   }
 
   /* scroll: "auto" (padrão) só desce se já estava no fim — mensagem nova
@@ -710,6 +930,14 @@
 
     if (state.mode === "direct-list") { box.hidden = true; return; }
     box.hidden = false;
+    /* Conta trocou e o start() da nova ainda não rodou: nunca mostrar
+       mensagens da conta anterior sob a conta nova. */
+    if (state.startedFor && account() && !account().demo &&
+        account().id !== state.startedFor) {
+      const el = document.createElement("div");
+      el.className = "chat-empty"; el.textContent = "Trocando de conta…";
+      box.append(el); return;
+    }
 
     if (isDemo()) box.append(demoBanner());
     const title = document.createElement("div");
@@ -739,11 +967,20 @@
       more.type = "button"; more.className = "sf-chat-more";
       more.textContent = "Carregar mensagens anteriores";
       more.onclick = async () => {
+        const session = captureSession();
+        const conversationId = state.conversationId;
         more.disabled = true;
         try {
-          await loadConversation(state.conversationId, { older: true });
-          renderMessages({ scroll: "keep" });
-        } catch (error) { toast(friendlyError(error, "Não foi possível carregar mensagens anteriores")); }
+          await loadConversation(conversationId, { older: true, session });
+          if (isCurrentSession(session) &&
+              state.conversationId === conversationId) {
+            renderMessages({ scroll: "keep" });
+          }
+        } catch (error) {
+          if (!isStaleSession(error, session)) {
+            toast(friendlyError(error, "Não foi possível carregar mensagens anteriores"));
+          }
+        }
       };
       box.append(more);
     }
@@ -984,58 +1221,123 @@
   }
 
   /* ---------- navegação entre conversas ---------- */
-  async function refreshCurrent() {
+  async function refreshCurrent(session) {
     if (isDemo()) { render(); return; } // exemplo já está em memória
+    const expected = session || captureSession();
+    if (!expected || !isCurrentSession(expected)) { render(); return; }
     if (state.mode === "direct-list") {
       state.loading = true; render();
       try {
-        await loadContacts();
-        await discoverConversations().catch(() => {});
-        await refreshUnreadCounts();
+        /* Contatos e descoberta em paralelo (antes eram sequenciais);
+           a contagem em lote vem depois, já com as conversas conhecidas. */
+        await Promise.all([
+          loadContacts(expected),
+          discoverConversations(expected).catch(error => {
+            if (isStaleSession(error, expected)) throw error;
+          })
+        ]);
+        assertCurrentSession(expected);
+        await refreshUnreadCounts(undefined, expected);
+        assertCurrentSession(expected);
         state.loadError = "";
       } catch (error) {
-        state.loadError = friendlyError(error, "Não foi possível carregar os contatos");
-      } finally { state.loading = false; render(); }
+        if (!isStaleSession(error, expected)) {
+          state.loadError = friendlyError(error, "Não foi possível carregar os contatos");
+        }
+      } finally {
+        if (isCurrentSession(expected)) { state.loading = false; render(); }
+      }
       return;
     }
     const conversationId = state.conversationId;
+    const mode = state.mode;
     state.loading = true; render();
     try {
-      if (state.mode === "group") await rpc("sf_ensure_group_conversation");
-      await loadConversation(conversationId);
+      if (mode === "group") await rpc("sf_ensure_group_conversation", {}, expected);
+      await loadConversation(conversationId, { session: expected });
+      assertCurrentSession(expected);
       state.loadError = "";
       /* Só marca lida se a conversa está sendo vista de verdade (app em
          primeiro plano e chat aberto nela). Carregar em segundo plano
          — ex.: ao entrar no app — não apaga o badge. */
       markReadIfViewing(conversationId);
     } catch (error) {
-      state.loadError = friendlyError(error, "Não foi possível carregar as mensagens");
-    } finally { state.loading = false; render(); }
+      if (!isStaleSession(error, expected)) {
+        state.loadError = friendlyError(error, "Não foi possível carregar as mensagens");
+      }
+    } finally {
+      if (isCurrentSession(expected)) { state.loading = false; render(); }
+    }
   }
 
-  /* Recarrega TUDO: contatos, descoberta de conversas, histórico de
-     todas as conversas conhecidas e contagens de não lidas. Usado na
-     reconexão do Realtime e na volta da conexão — não só a conversa
-     aberta, para apagadas/contagens das outras não ficarem velhas. */
-  let refreshingAll = false;
+  /* Recarrega o que pode estar velho, sem a rajada antiga (histórico de
+     TODAS as conversas conhecidas + uma contagem por conversa):
+     - histórico só das conversas já carregadas em memória + a atual
+       (conversa nunca aberta não tem tela velha; ao abrir, carrega do
+       servidor — e a contagem abaixo cobre o badge dela);
+     - não lidas de todas as conhecidas numa consulta em lote
+       (countUnreadBatch), com queda para contagem exata se passar do teto;
+     - descoberta e contatos em paralelo.
+     Usado na (re)assinatura do Realtime e na volta da conexão: fecha a
+     janela carga -> assinatura sem recarregar o mundo. Chamadas durante
+     um refresh da MESMA conta coalescem numa repetição ao final (evento
+     que chega no meio não se perde); refresh de conta antiga nunca
+     bloqueia nem grava na conta nova. */
+  let refreshAllToken = null;
+  let refreshAllQueued = false;
   async function refreshAll() {
-    if (refreshingAll || !state.startedFor || isDemo()) return;
-    refreshingAll = true;
+    const session = captureSession();
+    if (!session || isDemo()) return;
+    if (refreshAllToken) {
+      if (refreshAllToken.session.uid === session.uid &&
+          refreshAllToken.session.generation === session.generation) {
+        refreshAllQueued = true;
+      }
+      return;
+    }
+    const token = { session };
+    refreshAllToken = token;
     try {
-      await discoverConversations().catch(() => {});
-      await loadContacts().catch(() => {});
-      const ids = [...new Set([...state.knownConvs,
-        ...state.messagesByConv.keys(), state.conversationId])];
-      const queue = [...ids];
+      do {
+        refreshAllQueued = false;
+        await refreshAllOnce(session);
+      } while (refreshAllQueued && isCurrentSession(session));
+    } catch (error) {
+      if (!isStaleSession(error, session)) {
+        console.warn("[chat] atualização completa falhou:",
+          error?.message || error);
+      }
+    } finally {
+      if (refreshAllToken === token) refreshAllToken = null;
+    }
+  }
+  async function refreshAllOnce(session) {
+    try {
+      await Promise.all([
+        discoverConversations(session).catch(error => {
+          if (isStaleSession(error, session)) throw error;
+        }),
+        loadContacts(session).catch(error => {
+          if (isStaleSession(error, session)) throw error;
+        })
+      ]);
+      assertCurrentSession(session);
+      const historyIds = [...new Set([...state.messagesByConv.keys(),
+        state.conversationId])].filter(id => UUID_RE.test(String(id)));
+      if (historyIds.includes(GROUP_ID)) {
+        await rpc("sf_ensure_group_conversation", {}, session)
+          .catch(error => { if (isStaleSession(error, session)) throw error; });
+      }
+      const queue = [...historyIds];
       const workers = Array.from({ length: Math.min(4, queue.length) },
         async () => {
           while (queue.length) {
             const id = queue.shift();
             try {
-              if (id === GROUP_ID) await rpc("sf_ensure_group_conversation");
-              await loadConversation(id);
+              await loadConversation(id, { session });
               if (id === state.conversationId) state.loadError = "";
             } catch (error) {
+              if (isStaleSession(error, session)) throw error;
               if (id === state.conversationId && state.mode !== "direct-list") {
                 state.loadError = friendlyError(error,
                   "Não foi possível carregar as mensagens");
@@ -1044,15 +1346,20 @@
           }
         });
       await Promise.all(workers);
+      assertCurrentSession(session);
       markReadIfViewing(state.conversationId);
-      await refreshUnreadCounts(ids);
+      await refreshUnreadCounts([...state.knownConvs], session);
+      assertCurrentSession(session);
       /* A conversa vista foi marcada lida acima; a contagem do servidor
          já reflete o cursor novo, mas garante o zero local. */
       if (viewingConversation(state.conversationId)) {
         state.unreadByConv.delete(state.conversationId);
       }
       render();
-    } finally { refreshingAll = false; }
+    } catch (error) {
+      if (!isStaleSession(error, session)) throw error;
+      /* Conta trocou no meio: descarta em silêncio. */
+    }
   }
 
   function openGroup() {
@@ -1088,11 +1395,15 @@
       render({ scroll: "bottom" });
       return;
     }
+    const session = captureSession();
+    if (!session) { toast("Entre com sua conta para usar o chat."); return; }
+    const admin = isAdmin();
     leaveConversation();
     state.loading = true; render();
     try {
       const rows = await rpc("sf_ensure_direct_conversation",
-        { p_other: isAdmin() ? otherUserId : null });
+        { p_other: admin ? otherUserId : null }, session);
+      assertCurrentSession(session);
       const row = Array.isArray(rows) ? rows[0] : rows;
       if (!row?.conversation_id) throw new Error("O servidor não devolveu a conversa.");
       state.mode = "direct";
@@ -1104,12 +1415,16 @@
       state.loadError = "";
       restoreDraft();
       render({ scroll: "bottom" });
-      await refreshCurrent();
+      await refreshCurrent(session);
     } catch (error) {
-      state.loadError = friendlyError(error, "Não foi possível abrir a conversa individual");
-      toast(state.loadError);
-      render();
-    } finally { state.loading = false; render(); }
+      if (!isStaleSession(error, session)) {
+        state.loadError = friendlyError(error, "Não foi possível abrir a conversa individual");
+        toast(state.loadError);
+        render();
+      }
+    } finally {
+      if (isCurrentSession(session)) { state.loading = false; render(); }
+    }
   }
 
   /* ---------- enviar / editar / excluir ---------- */
@@ -1158,25 +1473,49 @@
   }
   async function deleteMessage(message) {
     if (isDemo()) { toast(DEMO_TOAST); return; }
+    const session = captureSession();
+    if (!session) { toast("Entre com sua conta para usar o chat."); return; }
     const confirmFn = typeof window.sfConfirm === "function"
       ? window.sfConfirm : msg => Promise.resolve(window.confirm(msg));
     if (!(await confirmFn("Excluir esta mensagem para todos?"))) return;
+    /* A confirmação pode atravessar uma troca de conta: não exclui
+       mensagem da conta anterior já sob a conta nova. */
+    if (!isCurrentSession(session)) return;
     try {
-      const sb = await client();
+      const sb = await client(session);
+      assertCurrentSession(session);
       const { data, error } = await sb.from("messages")
         .update({ body: "", deleted_at: new Date().toISOString() })
         .eq("id", message.id).select().single();
       if (error) throw error;
+      /* Anexo: aguarda a remoção no storage antes de anunciar sucesso.
+         Se a remoção falhar, a mensagem já saiu da conversa, mas o
+         arquivo continua no servidor — isso é dito, não escondido. */
+      let attachmentError = null;
       if (message.attachment_path) {
-        state.signedUrls.delete(message.attachment_path);
-        sb.storage.from(BUCKET).remove([message.attachment_path]).catch(() => {});
+        for (const key of [...state.signedUrls.keys()]) {
+          if (key.endsWith(`:${message.attachment_path}`)) {
+            state.signedUrls.delete(key);
+          }
+        }
+        try {
+          const { error: removeError } = await sb.storage.from(BUCKET)
+            .remove([message.attachment_path]);
+          if (removeError) attachmentError = removeError;
+        } catch (removeError) { attachmentError = removeError; }
       }
+      if (!isCurrentSession(session)) return;
       const list = state.messagesByConv.get(message.conversation_id) || [];
       state.messagesByConv.set(message.conversation_id, mergeMessage(list, data));
       render();
-      toast("Mensagem excluída.");
+      toast(attachmentError
+        ? "Mensagem excluída, mas não foi possível remover o anexo do " +
+          "servidor agora. Avise a administração."
+        : "Mensagem excluída.");
     } catch (error) {
-      toast(friendlyError(error, "Não foi possível excluir a mensagem"));
+      if (!isStaleSession(error, session)) {
+        toast(friendlyError(error, "Não foi possível excluir a mensagem"));
+      }
     }
   }
 
@@ -1202,13 +1541,17 @@
      pessoa mudar o texto/anexo depois de uma falha, é outro rascunho e
      ganha outro id — a tentativa anterior, se tiver chegado ao servidor,
      continua sendo aquela mensagem, sem ser reescrita em silêncio. */
-  function pendingMessageId(conversationId, text, file) {
+  function pendingMessageId(conversationId, text, file, uid) {
     const fingerprint = [text, file?.name || "", file?.size || 0,
       file?.lastModified || 0, file?.type || ""].join("\n");
     const pending = state.pendingIds.get(conversationId);
-    if (pending && pending.fingerprint === fingerprint) return pending.id;
+    /* Id pendente é da conta que começou o envio: outra conta com o
+       mesmo rascunho ganha id próprio (não colide com o da anterior). */
+    if (pending && pending.fingerprint === fingerprint && pending.uid === uid) {
+      return pending.id;
+    }
     const id = newId();
-    state.pendingIds.set(conversationId, { id, fingerprint });
+    state.pendingIds.set(conversationId, { id, fingerprint, uid });
     return id;
   }
   function clearPendingMessageId(conversationId, id) {
@@ -1232,15 +1575,25 @@
      deleted_at). Anexo: caminho determinístico derivado do id da
      mensagem; upload repetido do mesmo rascunho encontra o arquivo já
      lá (sem policy de UPDATE no bucket, upsert não é opção) e segue. */
-  async function sendMessage(text, conversationId, file, messageId) {
-    const sb = await client();
+  async function sendMessage(text, conversationId, file, messageId, session) {
+    const expected = session || captureSession();
+    if (!expected) throw staleSessionError();
+    const uid = expected.uid;
+    const sb = await client(expected);
     const id = UUID_RE.test(String(messageId || "")) ? messageId : newId();
     let attachment = null;
     if (file) {
-      const path = `chat/${conversationId}/${account().id}/${id}-${safeFileName(file.name)}`;
+      /* Caminho e remetente são do UID capturado no início do envio,
+         nunca de account() relido no meio do upload. */
+      const path = `chat/${conversationId}/${uid}/${id}-${safeFileName(file.name)}`;
+      assertCurrentSession(expected);
       const { error } = await sb.storage.from(BUCKET)
         .upload(path, file, { contentType: attachmentMime(file), upsert: false });
       if (error && !isDuplicateError(error)) throw error;
+      /* Conta trocou durante o upload: não insere a mensagem sob a conta
+         nova (o anexo fica órfão no caminho da conta antiga, sem ser
+         referenciado por mensagem nenhuma). */
+      assertCurrentSession(expected);
       /* Duplicado aqui = a tentativa anterior deste mesmo rascunho já
          subiu o anexo; o caminho determinístico aponta para ele. */
       attachment = { attachment_path: path, attachment_mime: attachmentMime(file),
@@ -1249,10 +1602,11 @@
     const payload = {
       id,
       conversation_id: conversationId,
-      sender_id: account().id,
+      sender_id: uid,
       body: text,
       ...(attachment || {})
     };
+    assertCurrentSession(expected);
     const { data, error } = await sb.from("messages").insert(payload).select().single();
     if (!error) return data;
     /* Falha pode ser só a resposta que se perdeu (mensagem gravada) ou o
@@ -1260,6 +1614,9 @@
        exatamente este envio, trata como sucesso. O anexo NÃO é removido
        no erro — se a mensagem chegou, ele pertence a ela; se não chegou,
        a próxima tentativa reaproveita o mesmo caminho. */
+    /* Só procura a linha existente se ainda for a mesma conta: sob outra
+       conta a leitura não enxerga esta mensagem (RLS) e não decide nada. */
+    if (!isCurrentSession(expected)) throw error;
     try {
       const { data: existing } = await sb.from("messages")
         .select("id,conversation_id,sender_id,body,attachment_path,attachment_mime,attachment_name,created_at,edited_at,deleted_at")
@@ -1284,19 +1641,24 @@
     event.preventDefault();
     if (isDemo()) { toast(DEMO_TOAST); return; }
     if (state.sending || state.mode === "direct-list") return;
+    /* Sessão capturada no clique: tudo que voltar depois de um await só
+       mexe em tela/estado se a conta continuar sendo esta. */
+    const session = captureSession();
+    if (!session) { toast("Entre com sua conta para usar o chat."); return; }
     const rawText = els.input.value;
     const text = rawText.trim();
     if (state.editingId) {
       if (!text) { toast("A mensagem editada não pode ficar vazia."); return; }
       const editingId = state.editingId;
-      const editingConv = state.editingConv;
       state.sending = true;
       try {
-        const sb = await client();
+        const sb = await client(session);
+        assertCurrentSession(session);
         const { data, error } = await sb.from("messages")
           .update({ body: text, edited_at: new Date().toISOString() })
           .eq("id", editingId).select().single();
         if (error) throw error;
+        if (!isCurrentSession(session)) return;
         const list = state.messagesByConv.get(data.conversation_id) || [];
         state.messagesByConv.set(data.conversation_id, mergeMessage(list, data));
         state.editDrafts.delete(editingId);
@@ -1312,24 +1674,34 @@
         toast("Mensagem editada.");
       } catch (error) {
         /* Edição falhou: texto editado continua no campo para tentar de novo. */
-        toast(friendlyError(error, "Não foi possível editar a mensagem"));
+        if (!isStaleSession(error, session)) {
+          toast(friendlyError(error, "Não foi possível editar a mensagem"));
+        }
       } finally {
-        state.sending = false;
-        const submit = els.form.querySelector('button[type="submit"]');
-        if (submit) submit.disabled = isDemo() || !account() ||
-          state.mode === "direct-list";
+        /* Só a sessão dona do envio destrava o botão: o finally de um
+           envio da conta antiga não pode destravar envio da conta nova
+           (stop() já zerou o estado na troca). */
+        if (isCurrentSession(session)) {
+          state.sending = false;
+          const submit = els.form.querySelector('button[type="submit"]');
+          if (submit) submit.disabled = isDemo() || !account() ||
+            state.mode === "direct-list";
+        }
       }
       return;
     }
     const conversationId = state.conversationId;
     const file = pendingFile();
     if (!text && !file) return;
-    const messageId = pendingMessageId(conversationId, text, file);
+    const messageId = pendingMessageId(conversationId, text, file, session.uid);
     state.sending = true;
     const submit = els.form.querySelector('button[type="submit"]');
     if (submit) submit.disabled = true;
     try {
-      const saved = await sendMessage(text, conversationId, file, messageId);
+      const saved = await sendMessage(text, conversationId, file, messageId, session);
+      /* Enviou sob a conta antiga e a conta trocou depois: a mensagem é
+         da conta antiga; nada dela entra na tela/rascunho da nova. */
+      if (!isCurrentSession(session)) return;
       clearPendingMessageId(conversationId, messageId);
       const list = state.messagesByConv.get(saved.conversation_id) || [];
       state.messagesByConv.set(saved.conversation_id, mergeMessage(list, saved));
@@ -1355,13 +1727,18 @@
       render({ scroll: "bottom" });
     } catch (error) {
       /* Nada de mensagem falsa: texto, anexo e pendingId permanecem —
-         reenviar repete o mesmo id e não duplica no servidor. */
-      toast(friendlyError(error, "Mensagem não enviada"));
-      refreshStatus();
+         reenviar repete o mesmo id e não duplica no servidor. Troca de
+         conta no meio não vira toast de erro na conta nova. */
+      if (!isStaleSession(error, session)) {
+        toast(friendlyError(error, "Mensagem não enviada"));
+        refreshStatus();
+      }
     } finally {
-      state.sending = false;
-      if (submit) submit.disabled = isDemo() || !account() ||
-        state.mode === "direct-list";
+      if (isCurrentSession(session)) {
+        state.sending = false;
+        if (submit) submit.disabled = isDemo() || !account() ||
+          state.mode === "direct-list";
+      }
     }
   });
 
@@ -1408,13 +1785,27 @@
     b.addEventListener("click", onOpenChat));
 
   /* ---------- Realtime ---------- */
-  function onRealtime(payload) {
+  function onRealtime(payload, session) {
     if (isDemo() || !state.startedFor) return;
-    /* (Re)assinou / reconectou: recarrega TODAS as conversas e contagens
+    /* Evento de assinatura da conta anterior nunca entra na conta nova. */
+    if (session && !isCurrentSession(session)) return;
+    const expected = session || captureSession();
+    if (!expected) return;
+    /* (Re)assinou / reconectou: recarrega histórico carregado + contagens
        (o que chegou, foi editado ou apagado enquanto estava fora não fica
-       velho) — em silêncio, sem toast. */
+       velho) — em silêncio, sem toast. Se a carga inicial desta sessão
+       ainda está rodando (realtime liga antes dela), agenda o refresh
+       para logo depois dela: a janela carga -> assinatura continua
+       fechada, sem duas cargas disputando a mesma conversa. */
     if (payload?.eventType === "RECONNECTED" ||
-        payload?.eventType === "SUBSCRIBED") { refreshAll(); return; }
+        payload?.eventType === "SUBSCRIBED") {
+      if (state.startingGeneration === expected.generation) {
+        state.refreshAfterInitial = true;
+      } else {
+        refreshAll();
+      }
+      return;
+    }
     const row = payload?.new?.id ? payload.new : payload?.old;
     const conversationId = row?.conversation_id ||
       [...state.messagesByConv.entries()]
@@ -1422,14 +1813,15 @@
     if (!conversationId) return;
     const wasKnown = state.knownConvs.has(conversationId);
     registerConversation(conversationId,
-      payload.new?.sender_id && payload.new.sender_id !== account()?.id
+      payload.new?.sender_id && payload.new.sender_id !== expected.uid
         ? payload.new.sender_id : null);
-    if (!wasKnown) discoverConversations().catch(() => {});
+    if (!wasKnown) discoverConversations(expected).catch(() => {});
     const list = state.messagesByConv.get(conversationId) || [];
     state.messagesByConv.set(conversationId, applyRealtimeEvent(list, payload));
-    if (payload.eventType === "INSERT" && payload.new.sender_id !== account()?.id) {
-      loadProfiles([payload.new.sender_id]).then(() => {
-        if (conversationId === state.conversationId && state.mode !== "direct-list") render();
+    if (payload.eventType === "INSERT" && payload.new.sender_id !== expected.uid) {
+      loadProfiles([payload.new.sender_id], expected).then(() => {
+        if (isCurrentSession(expected) &&
+            conversationId === state.conversationId && state.mode !== "direct-list") render();
       });
       if (viewingConversation(conversationId)) {
         /* Vista em primeiro plano: avança o last_read persistido. */
@@ -1441,12 +1833,12 @@
           (state.unreadByConv.get(conversationId) || 0) + 1);
         renderBadge();
         if (state.mode === "direct-list") renderDirectList();
-        scheduleRecount(conversationId);
+        scheduleRecount(conversationId, expected);
       }
     } else if (payload.eventType === "UPDATE" || payload.eventType === "DELETE") {
       /* Apagar/editar pode mudar a contagem de não lidas. */
       if (viewingConversation(conversationId)) markRead(conversationId);
-      else scheduleRecount(conversationId);
+      else scheduleRecount(conversationId, expected);
     } else if (payload.eventType === "INSERT" &&
         viewingConversation(conversationId)) {
       markRead(conversationId, payload.new);
@@ -1481,10 +1873,13 @@
       return;
     }
     const generation = state.realtimeGeneration;
+    const session = { uid, generation: state.sessionGeneration };
     state.realtimeSubscribing = true;
     try {
-      const unsubscribe = await window.SF_DATA.subscribe("messages", onRealtime, undefined, {
+      const unsubscribe = await window.SF_DATA.subscribe("messages",
+        payload => onRealtime(payload, session), undefined, {
         events: ["INSERT", "UPDATE", "DELETE"],
+        expectedUserId: uid,
         onStatus: status => {
           if (generation !== state.realtimeGeneration ||
               state.startedFor !== uid) return;
@@ -1520,7 +1915,17 @@
   /* ---------- ciclo de vida da conta ---------- */
   function stop() {
     /* Cancela retry/assinatura em voo: nada de Realtime da sessão
-       anterior (nem da demo) sobrevivendo ao logout/troca de conta. */
+       anterior (nem da demo) sobrevivendo ao logout/troca de conta.
+       sessionGeneration sobe: toda operação assíncrona em voo da sessão
+       anterior (carga, envio, contagem, URL assinada) descarta o
+       resultado ao voltar, em vez de gravar na sessão nova. */
+    state.sessionGeneration += 1;
+    state.startingGeneration = null;
+    state.refreshAfterInitial = false;
+    refreshAllToken = null;
+    refreshAllQueued = false;
+    /* URLs assinadas são credencial temporária da conta anterior. */
+    state.signedUrls.clear();
     state.realtimeGeneration += 1;
     clearTimeout(state.realtimeRetryTimer);
     state.realtimeRetryTimer = null;
@@ -1549,13 +1954,16 @@
     /* last_read/rascunhos persistem no aparelho por conta (não apaga no
        logout); só a cópia em memória sai, para outra conta não herdar. */
     state.lastReadByConv.clear();
+    state.joinedAtByConv.clear();
     state.draftsByConv.clear();
     state.editDrafts.clear();
     state.filesByConv.clear();
     state.convOther.clear();
     state.otherConv.clear();
     state.knownConvs = new Set([GROUP_ID]);
-    state.loadSeqByConv.clear();
+    /* loadSeqByConv NÃO é limpo: a sequência por conversa é monotônica
+       entre sessões, para uma carga antiga nunca colidir com o número de
+       sequência de uma carga da conta nova. */
     state.recountTimers.forEach(t => clearTimeout(t));
     state.recountTimers.clear();
     state.loadError = "";
@@ -1569,6 +1977,8 @@
     if (state.startedFor === acc.id) return;
     stop();
     state.startedFor = acc.id;
+    const session = { uid: acc.id, generation: state.sessionGeneration };
+    state.startingGeneration = session.generation;
     loadPersisted(acc.id);
     state.mode = "group";
     state.conversationId = GROUP_ID;
@@ -1576,16 +1986,47 @@
     state.otherUserId = null;
     restoreDraft();
     render();
-    /* Badge correto já na entrada (sem abrir o chat): descobre as
-       conversas e conta as não lidas no servidor a partir do last_read
-       salvo. O histórico do grupo carrega sem marcar lida se o chat
-       não estiver visível. */
-    await discoverConversations().catch(() => {});
-    await refreshUnreadCounts().catch(() => {});
-    await refreshCurrent();
-    loadContacts().then(() => { if (state.mode === "direct-list") render(); })
-      .catch(() => { /* erro aparece ao abrir a aba Conversas */ });
+    /* Realtime liga JÁ, antes das cargas: mensagem que chega durante a
+       carga inicial entra ao vivo (e o SUBSCRIBED agenda um refreshAll
+       logo após a carga inicial, fechando a janela carga -> assinatura
+       sem disputar com ela). Antes, o realtime só ligava depois de três
+       cargas sequenciais e tudo que chegava nesse intervalo esperava. */
     startRealtime();
+    try {
+      /* Em paralelo: (descoberta -> contagem em lote p/ o badge),
+         histórico do grupo e contatos. O histórico carrega sem marcar
+         lida se o chat não estiver visível. */
+      await Promise.all([
+        (async () => {
+          await discoverConversations(session).catch(error => {
+            if (isStaleSession(error, session)) throw error;
+          });
+          await refreshUnreadCounts(undefined, session);
+        })(),
+        refreshCurrent(session),
+        loadContacts(session).then(() => {
+          if (isCurrentSession(session) && state.mode === "direct-list") render();
+        }).catch(error => {
+          if (isStaleSession(error, session)) throw error;
+          /* erro de contatos aparece ao abrir a aba Conversas */
+        })
+      ]);
+    } catch (error) {
+      if (!isStaleSession(error, session)) {
+        console.warn("[chat] carga inicial incompleta:",
+          error?.message || error);
+      }
+    } finally {
+      if (state.startingGeneration === session.generation) {
+        state.startingGeneration = null;
+      }
+      /* SUBSCRIBED chegou durante a carga inicial: refresh agora fecha
+         a janela (edições/exclusões do intervalo não ficam velhas). */
+      if (isCurrentSession(session) && state.refreshAfterInitial) {
+        state.refreshAfterInitial = false;
+        refreshAll();
+      }
+    }
   }
 
   /* Demonstração: semeia os exemplos em memória e mostra o grupo.

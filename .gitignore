@@ -1,0 +1,24 @@
+# Santa Força — gerados localmente pelo build do APK (workflow cria tudo
+# do zero no GitHub Actions; nada disto é fonte do projeto)
+node_modules/
+www/
+android/
+assets/
+artefato/
+*.apk
+*.aab
+
+# Segredos e assinatura: nunca no repositório
+.env
+.env.*
+!.env.example
+*.keystore
+*.jks
+*.p12
+*.pem
+*.key
+
+# Sistema operacional e editor
+.DS_Store
+Thumbs.db
+*.log

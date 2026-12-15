@@ -1,3 +1,5 @@
+> **Documento histórico da versão 2.2.0** (ZIP e conta antigos). O repositório atual é `santa-forca/Santa-for-a1`, branch `main`, site em https://santa-forca.github.io/Santa-for-a1/ ; o APK é gerado pelo workflow `Gerar APK Android` e entregue como `Santa-Forca.apk`.
+
 # Publicar Santa Força 2.2.0 no GitHub
 
 1. Baixe `Santa-Forca-Gestao-Esportiva-2.2.0-Paraiba-Login.zip`.

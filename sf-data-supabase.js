@@ -2,12 +2,28 @@
  *
  * Contrato público (window.SF_DATA):
  *   list(table, { select, filters, order, limit, offset }) -> Promise<rows[]>
+ *     Sem limit: pagina sozinho (500/página) até acabar — nunca devolve só
+ *     a 1ª página em silêncio. rows.truncated=true se bater o teto de
+ *     segurança. Com limit/offset: uma página só, como pedido.
+ *   listAll(table, { select, filters, order }) -> Promise<{rows,truncated}>
+ *   serverNowMs() / syncServerClock() -> relógio de referência do servidor
  *   insert(table, row|rows)                                 -> Promise<rows[]>
  *   upsert(table, row|rows, onConflict)                     -> Promise<rows[]>
  *   update(table, id, changes, idColumn = "id")             -> Promise<row>
  *   remove(table, id, idColumn = "id")                      -> Promise<true>
  *   removeWhere(table, filters)                             -> Promise<true>
  *   subscribe(table, callback, filter?, options?)           -> Promise<unsubscribe>
+ *
+ * Vínculo de conta: cada operação captura o UID (e o papel, nas escritas
+ * de admin) no início e reconfere antes de disparar a consulta — se a
+ * conta trocou no meio (getClient é assíncrono e o cliente Supabase já
+ * responde pela sessão nova), a operação é abortada com SF_STALE_SESSION
+ * em vez de ler/gravar sob a conta errada. Leituras também descartam o
+ * resultado se a conta trocou durante a consulta; escritas já disparadas
+ * devolvem o resultado (quem chama decide não pintar na sessão nova).
+ * subscribe é amarrado ao UID da assinatura (options.expectedUserId ou a
+ * conta atual): troca de conta/logout encerra o canal e nenhum evento da
+ * conta anterior é entregue à nova.
  *
  * Erros do PostgREST/RLS nunca são engolidos: são relançados como Error com
  * mensagem em português (visível em toast/banner de quem chama) preservando
@@ -27,7 +43,7 @@
     "physical_assessments", "training_plans", "exercise_library",
     "team_lineups", "tactical_plays", "sf_reminders", "team_media",
     "team_documents", "game_score_events", "conversations",
-    "conversation_members", "messages"
+    "conversation_members", "messages", "notice_reads"
   ]);
   const ADMIN_WRITE = new Set([
     "athletes", "trainings", "attendance", "games", "notices", "competitions",
@@ -46,7 +62,7 @@
     "physical_assessments", "exercise_library", "training_plans",
     "team_lineups", "tactical_plays", "sf_reminders", "team_media",
     "team_documents", "game_score_events", "conversations",
-    "conversation_members", "messages"
+    "conversation_members", "messages", "notice_reads"
   ]);
 
   const COLUMN_RE = /^[a-z_][a-z0-9_]*$/i;
@@ -62,11 +78,36 @@
     return `${Date.now().toString(36)}-${uidCounter.toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
   }
 
-  async function client() {
+  /* Conta capturada no início da operação: {uid, role}. */
+  function captureAccount() {
+    const acc = account();
+    return acc && !acc.demo && acc.id ? { uid: acc.id, role: acc.role } : null;
+  }
+  function staleSessionError() {
+    const error = new Error(
+      "A conta mudou durante a operação; nada foi lido nem gravado sob a conta nova.");
+    error.code = "SF_STALE_SESSION";
+    error.sfDataError = true;
+    return error;
+  }
+  function assertSameUid(captured) {
+    if (!captured || account()?.id !== captured.uid || account()?.demo) {
+      throw staleSessionError();
+    }
+  }
+  function assertSameAccount(captured) {
+    assertSameUid(captured);
+    if (account()?.role !== captured.role) throw staleSessionError();
+  }
+
+  async function client(captured) {
     if (!window.SF_AUTH?.isConfigured?.()) throw new Error("Conecte o Supabase antes de acessar os dados.");
     if (!account() || account().demo) throw new Error("Entre com uma conta autenticada para acessar dados online.");
+    const expected = captured || captureAccount();
+    if (expected) assertSameUid(expected);
     const sb = await window.SF_AUTH.getClient();
     if (!sb || typeof sb.from !== "function") throw new Error("Cliente Supabase indisponível. Recarregue o aplicativo e entre novamente.");
+    if (expected) assertSameUid(expected);
     return sb;
   }
 
@@ -98,10 +139,21 @@
     }
     return changes;
   }
+  /* Devolve a conta capturada: quem chama reconfere UID+papel logo antes
+     de disparar a escrita (assertSameAccount). */
   function assertAdminWrite(table, action) {
-    if (!account() || account().demo || account().role !== "admin" || !ADMIN_WRITE.has(table)) {
+    const captured = captureAccount();
+    if (!captured || captured.role !== "admin" || !ADMIN_WRITE.has(table)) {
       throw new Error(`Somente o administrador pode ${action} estes dados (${table}).`);
     }
+    return captured;
+  }
+  function assertAdminAccount(action) {
+    const captured = captureAccount();
+    if (!captured || captured.role !== "admin") {
+      throw new Error(`Somente o administrador pode ${action}.`);
+    }
+    return captured;
   }
 
   /* Traduz o erro do Supabase para uma mensagem visível e acionável,
@@ -171,40 +223,151 @@
     return query;
   }
 
-  async function list(table, options = {}) {
-    assertTable(table);
-    if (!MEMBER_READ.has(table)) throw new Error(`Acesso de leitura não disponível para "${table}".`);
-    const sb = await client();
+  /* ---- Relógio de referência do servidor -------------------------------
+   * O relógio do aparelho pode estar adiantado/atrasado e não pode decidir
+   * sozinho se um lembrete de 24h venceu. O cabeçalho Date da resposta do
+   * gateway do Supabase é legível no navegador (header CORS-safelisted) e
+   * vira a âncora: serverNowMs() avança pelo relógio monotônico
+   * (performance.now), imune a troca de hora no aparelho durante a sessão.
+   * O deslocamento (offset) fica salvo para valer já na abertura seguinte,
+   * mesmo offline, até a próxima sincronização. Sem rede e sem offset
+   * salvo, cai no relógio do aparelho (única referência disponível). */
+  const CLOCK_OFFSET_KEY = "sf-server-clock-offset-ms";
+  let clockAnchor = null; // { serverMs, perfMs }
+  let clockSyncPromise = null;
+  function persistedClockOffset() {
+    try {
+      const value = Number(localStorage.getItem(CLOCK_OFFSET_KEY));
+      return Number.isFinite(value) ? value : 0;
+    } catch { return 0; }
+  }
+  function serverNowMs() {
+    if (clockAnchor && typeof performance !== "undefined" && performance.now) {
+      return clockAnchor.serverMs + (performance.now() - clockAnchor.perfMs);
+    }
+    return Date.now() + persistedClockOffset();
+  }
+  async function syncServerClock() {
+    if (clockSyncPromise) return clockSyncPromise;
+    const base = String(window.SF_SUPABASE_CONFIG?.projectUrl || "").replace(/\/+$/, "");
+    if (!base || typeof fetch !== "function") return null;
+    clockSyncPromise = (async () => {
+      try {
+        const startedAt = Date.now();
+        const response = await fetch(`${base}/rest/v1/`, { method: "GET", cache: "no-store" });
+        const endedAt = Date.now();
+        const serverMs = Date.parse(response.headers.get("date") || "");
+        if (!Number.isFinite(serverMs)) return null;
+        // Date tem resolução de 1s; soma metade do RTT como estimativa.
+        const anchored = serverMs + Math.max(0, (endedAt - startedAt) / 2);
+        clockAnchor = {
+          serverMs: anchored,
+          perfMs: typeof performance !== "undefined" && performance.now ? performance.now() : 0
+        };
+        try { localStorage.setItem(CLOCK_OFFSET_KEY, String(Math.round(anchored - endedAt))); } catch { /* segue em memória */ }
+        window.dispatchEvent(new CustomEvent("sf:server-clock", { detail: { serverNowMs: anchored } }));
+        return anchored;
+      } catch { return null; /* offline: mantém offset salvo/relógio local */ }
+      finally { clockSyncPromise = null; }
+    })();
+    return clockSyncPromise;
+  }
+  window.SF_SERVER_NOW_MS = serverNowMs;
+  window.SF_SYNC_SERVER_CLOCK = syncServerClock;
+  // Relógio do servidor só com conta real: sem conta/demo não faz fetch.
+  const syncClockIfRealAccount = () => {
+    const u = window.SF_AUTH_USER;
+    if (u && !u.demo) syncServerClock();
+  };
+  if (typeof window.addEventListener === "function") {
+    window.addEventListener("online", syncClockIfRealAccount);
+    window.addEventListener("sf:authenticated", syncClockIfRealAccount);
+  }
+
+  const PAGE_SIZE = 500;
+  const MAX_PAGES = 40; // teto de segurança: 20.000 registros por lista
+  // Coluna de desempate estável por tabela (profiles/settings não têm id uuid).
+  const TIEBREAK_COLUMN = { profiles: "user_id", sf_project_settings: "id", conversation_members: "conversation_id", notice_reads: "notice_id" };
+  function buildListQuery(sb, table, options) {
     let q = sb.from(table).select(typeof options.select === "string" && options.select.trim() ? options.select : "*");
     if (options.filters) {
       q = applyFilters(q, options.filters);
-      if (!q) return []; // filtro IN vazio: nenhum registro pode atender
+      if (!q) return null; // filtro IN vazio: nenhum registro pode atender
     }
-    if (options.order) {
-      const order = typeof options.order === "string" ? { column: options.order } : options.order;
+    const order = options.order
+      ? (typeof options.order === "string" ? { column: options.order } : options.order)
+      : null;
+    if (order) {
       q = q.order(assertColumn(order.column, "Coluna de ordenação"), {
         ascending: order.ascending !== false,
         ...(order.nullsFirst !== undefined ? { nullsFirst: !!order.nullsFirst } : {})
       });
     }
-    const hasLimit = Number.isFinite(options.limit);
-    const limit = hasLimit ? Math.max(1, Math.min(Math.trunc(options.limit), 500)) : null;
-    if (Number.isFinite(options.offset) && options.offset > 0) {
-      const offset = Math.trunc(options.offset);
-      q = q.range(offset, offset + (limit || 500) - 1);
-    } else if (limit !== null) {
-      q = q.limit(limit);
-    }
-    const { data, error } = await q;
+    // Desempate estável entre páginas: ordenar só por coluna com repetidos
+    // (nome, data) podia repetir/pular linha ao paginar por offset.
+    const tiebreak = TIEBREAK_COLUMN[table] || "id";
+    if (order?.column !== tiebreak) q = q.order(tiebreak, { ascending: true });
+    return q;
+  }
+  async function listPage(sb, table, options, offset, limit, captured) {
+    const q = buildListQuery(sb, table, options);
+    if (!q) return [];
+    assertSameUid(captured);
+    const { data, error } = await q.range(offset, offset + limit - 1);
     if (error) throw toDataError(error, `Consultar "${table}"`);
+    /* Leitura da conta anterior não é entregue à conta nova. */
+    assertSameUid(captured);
     return data || [];
+  }
+  /* Paginação real até o fim. truncated=true só no teto de segurança —
+   * quem chama TEM que avisar na tela (nada some em silêncio). */
+  async function listAll(table, options = {}, captured = captureAccount()) {
+    assertTable(table);
+    if (!MEMBER_READ.has(table)) throw new Error(`Acesso de leitura não disponível para "${table}".`);
+    const sb = await client(captured);
+    const rows = [];
+    const seen = new Set();
+    let truncated = false;
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const batch = await listPage(sb, table, options, page * PAGE_SIZE, PAGE_SIZE, captured);
+      let added = 0;
+      for (const row of batch) {
+        const key = row?.id != null ? String(row.id) : row?.user_id && row?.conversation_id ? `c:${row.conversation_id}:${row.user_id}` : row?.user_id && row?.notice_id ? `n:${row.notice_id}:${row.user_id}` : row?.user_id ? `u:${row.user_id}` : null;
+        if (key && seen.has(key)) continue;
+        if (key) seen.add(key);
+        rows.push(row); added++;
+      }
+      if (batch.length < PAGE_SIZE) break;
+      if (!added) { truncated = true; break; } // fonte ignorou offset
+      if (page === MAX_PAGES - 1) truncated = true;
+    }
+    return { rows, truncated };
+  }
+  async function list(table, options = {}) {
+    assertTable(table);
+    if (!MEMBER_READ.has(table)) throw new Error(`Acesso de leitura não disponível para "${table}".`);
+    const captured = captureAccount();
+    const hasLimit = Number.isFinite(options.limit);
+    const hasOffset = Number.isFinite(options.offset) && options.offset > 0;
+    if (!hasLimit && !hasOffset) {
+      // Sem teto pedido: busca TUDO paginando. Antes, sem limit o PostgREST
+      // cortava em ~1000 e com limit:100 o sininho perdia aviso em silêncio.
+      const { rows, truncated } = await listAll(table, options, captured);
+      rows.truncated = truncated;
+      return rows;
+    }
+    const sb = await client(captured);
+    const limit = hasLimit ? Math.max(1, Math.min(Math.trunc(options.limit), PAGE_SIZE)) : PAGE_SIZE;
+    const offset = hasOffset ? Math.trunc(options.offset) : 0;
+    return listPage(sb, table, options, offset, limit, captured);
   }
 
   async function insert(table, rows) {
     assertTable(table);
-    assertAdminWrite(table, "cadastrar");
+    const captured = assertAdminWrite(table, "cadastrar");
     assertRows(rows);
-    const sb = await client();
+    const sb = await client(captured);
+    assertSameAccount(captured);
     const { data, error } = await sb.from(table).insert(rows).select();
     if (error) throw toDataError(error, `Cadastrar em "${table}"`);
     if (!data || !data.length) {
@@ -226,20 +389,22 @@
       if (Object.keys(changes).some(k => forbidden.includes(k))) {
         throw new Error("Campos de permissão e vínculo não podem ser alterados pelo aplicativo.");
       }
-      const acc = account();
-      if (!acc || acc.demo || (acc.role !== "student" && acc.role !== "admin")) throw new Error("Sessão inválida.");
+      const captured = captureAccount();
+      if (!captured || (captured.role !== "student" && captured.role !== "admin")) throw new Error("Sessão inválida.");
       // Atleta só altera o próprio perfil; a RLS continua sendo a autoridade.
-      if (acc.role === "student" && String(id) !== String(acc.id)) {
+      if (captured.role === "student" && String(id) !== String(captured.uid)) {
         throw new Error("Você só pode alterar o seu próprio perfil.");
       }
-      const sb = await client();
+      const sb = await client(captured);
+      assertSameAccount(captured);
       const { data, error } = await sb.from("profiles").update(changes).eq("user_id", id).select();
       if (error) throw toDataError(error, `Editar "profiles"`);
       if (!data || !data.length) throw noRowsError("Editar o perfil", "profiles");
       return data[0];
     }
-    assertAdminWrite(table, "editar");
-    const sb = await client();
+    const captured = assertAdminWrite(table, "editar");
+    const sb = await client(captured);
+    assertSameAccount(captured);
     const { data, error } = await sb.from(table).update(changes).eq(idColumn, id).select();
     if (error) throw toDataError(error, `Editar em "${table}"`);
     if (!data || !data.length) throw noRowsError("Editar o registro", table);
@@ -251,13 +416,14 @@
 
   async function upsert(table, rows, onConflict) {
     assertTable(table);
-    assertAdminWrite(table, "gravar");
+    const captured = assertAdminWrite(table, "gravar");
     assertRows(rows);
     if (!onConflict || typeof onConflict !== "string") {
       throw new Error("Informe a chave de conflito para evitar registros duplicados.");
     }
     onConflict.split(",").forEach(column => assertColumn(column.trim(), "Coluna de conflito"));
-    const sb = await client();
+    const sb = await client(captured);
+    assertSameAccount(captured);
     const { data, error } = await sb.from(table).upsert(rows, { onConflict }).select();
     if (error) throw toDataError(error, `Gravar em "${table}"`);
     if (!data || !data.length) {
@@ -271,10 +437,11 @@
 
   async function remove(table, id, idColumn = "id") {
     assertTable(table);
-    assertAdminWrite(table, "excluir");
+    const captured = assertAdminWrite(table, "excluir");
     assertId(id);
     assertColumn(idColumn, "Coluna de identificação");
-    const sb = await client();
+    const sb = await client(captured);
+    assertSameAccount(captured);
     // .select() confirma quantas linhas saíram: sem isso, DELETE filtrado
     // pela RLS (0 linhas) parecia sucesso e a tela anunciava a exclusão.
     const { data, error } = await sb.from(table).delete().eq(idColumn, id).select();
@@ -285,14 +452,15 @@
 
   async function removeWhere(table, filters) {
     assertTable(table);
-    assertAdminWrite(table, "excluir");
+    const captured = assertAdminWrite(table, "excluir");
     const entries = Object.entries(filters || {}).filter(([, value]) => value !== undefined);
     if (!entries.length) throw new Error("A exclusão exige pelo menos um filtro específico.");
-    const sb = await client();
+    const sb = await client(captured);
     // 0 linhas aqui pode ser legítimo (ex.: limpar chamada ainda vazia),
     // por isso não é erro; erro de RLS/grants continua sendo lançado.
     let query = applyFilters(sb.from(table).delete(), Object.fromEntries(entries));
     if (!query) return true; // filtro IN vazio: nada a excluir
+    assertSameAccount(captured);
     const { error } = await query.select();
     if (error) throw toDataError(error, `Excluir de "${table}"`);
     return true;
@@ -307,7 +475,7 @@
   }
 
   async function uploadPrivate(file, folder = "team") {
-    if (account()?.role !== "admin" || account()?.demo) throw new Error("Somente o administrador pode enviar arquivos.");
+    const captured = assertAdminAccount("enviar arquivos");
     const maxBytes = 50 * 1024 * 1024;
     // File ou Blob com nome (ex.: foto comprimida/legado convertido).
     if (!file || typeof file.size !== "number" || !file.size || file.size > maxBytes || typeof file.name !== "string" || !file.name) throw new Error("Arquivo inválido ou maior que 50 MB.");
@@ -318,9 +486,10 @@
     if (typeof folder !== "string" || !/^[a-z0-9][a-z0-9/_-]*$/i.test(folder) || folder.includes("..")) {
       throw new Error("Pasta de destino inválida.");
     }
-    const sb = await client();
+    const sb = await client(captured);
     const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
     const path = `${folder}/${Date.now()}-${uid()}-${safeName}`;
+    assertSameAccount(captured);
     const { data, error } = await sb.storage.from("sf-team-media").upload(path, file, { contentType: file.type, upsert: false });
     if (error) throw toDataError(error, "Enviar arquivo para o armazenamento privado");
     return { path: data.path, fileName: file.name, mimeType: file.type, fileSize: file.size };
@@ -329,17 +498,22 @@
   async function createSignedUrl(path, expiresIn = 3600) {
     if (!path) return null;
     assertStoragePath(path);
-    const sb = await client();
+    const captured = captureAccount();
+    const sb = await client(captured);
+    assertSameUid(captured);
     const { data, error } = await sb.storage.from("sf-team-media").createSignedUrl(path, expiresIn);
     if (error) throw toDataError(error, "Gerar link temporário do arquivo");
+    /* URL assinada gerada para a conta anterior não vai para a nova. */
+    assertSameUid(captured);
     return data?.signedUrl || null;
   }
 
   async function removePrivate(path) {
-    if (account()?.role !== "admin" || account()?.demo) throw new Error("Somente o administrador pode remover arquivos.");
+    const captured = assertAdminAccount("remover arquivos");
     if (!path) return true;
     assertStoragePath(path);
-    const sb = await client();
+    const sb = await client(captured);
+    assertSameAccount(captured);
     const { error } = await sb.storage.from("sf-team-media").remove([path]);
     if (error) throw toDataError(error, "Remover arquivo do armazenamento privado");
     return true;
@@ -347,9 +521,12 @@
 
   async function downloadPrivate(path) {
     assertStoragePath(path);
-    const sb = await client();
+    const captured = captureAccount();
+    const sb = await client(captured);
+    assertSameUid(captured);
     const { data, error } = await sb.storage.from("sf-team-media").download(path);
     if (error) throw toDataError(error, "Baixar arquivo do armazenamento privado");
+    assertSameUid(captured);
     return data;
   }
 
@@ -396,9 +573,14 @@
    *   lista e não perder mudanças do período offline. Falhas também vão
    *   para options.onError/onStatus, para o console e para o evento
    *   window "sf:realtime-status".
+   * - A assinatura é amarrada ao UID dono (options.expectedUserId ou a
+   *   conta atual no momento da chamada): logout/troca de conta encerra o
+   *   canal, cancela reconexão e nenhum evento/status da conta anterior é
+   *   entregue depois da troca. Reconexão só acontece sob o mesmo UID e
+   *   com o JWT da sessão desse UID.
    * - options: { events?: ["INSERT"|"UPDATE"|"DELETE"|"*"], onStatus?,
    *              onError?, maxInitialAttempts?, retryDelaysMs?,
-   *              subscribeTimeoutMs? }
+   *              subscribeTimeoutMs?, expectedUserId? }
    *
    * Pré-requisito no banco (fora do alcance deste arquivo): a tabela precisa
    * estar na publicação supabase_realtime e a política SELECT precisa
@@ -419,6 +601,12 @@
       let retryTimer = null;
       let timeoutTimer = null;
       let attemptSeq = 0;
+      /* UID dono desta assinatura, capturado na chamada. */
+      const ownerUid = options.expectedUserId
+        ? String(options.expectedUserId)
+        : (account() && !account().demo ? account().id : null);
+      const ownerCurrent = () =>
+        !!ownerUid && account()?.id === ownerUid && !account()?.demo;
 
       const delays = Array.isArray(options.retryDelaysMs) && options.retryDelaysMs.length
         ? options.retryDelaysMs.map(d => Math.max(0, Number(d) || 0))
@@ -470,8 +658,22 @@
         }
       }
 
+      /* Conta trocou/saiu: encerra de vez (sem reconectar sob outra
+         conta) e rejeita se a assinatura inicial ainda não resolveu. */
+      function stopForAccountChange() {
+        if (stopped) return;
+        stopped = true;
+        channelSubscribed = false;
+        attemptSeq += 1;
+        clearTimers();
+        dropChannel();
+        notifyStatus("CLOSED", null);
+        if (!settled) { settled = true; rejectFirst(staleSessionError()); }
+      }
+
       function failAttempt(error, status) {
         if (stopped) return;
+        if (!ownerCurrent()) { stopForAccountChange(); return; }
         channelSubscribed = false;
         clearTimers();
         dropChannel();
@@ -483,7 +685,10 @@
         }
         retryStreak += 1;
         const delay = delays[Math.min(retryStreak - 1, delays.length - 1)] ?? 30000;
-        retryTimer = setTimeout(() => { retryTimer = null; connect(); }, delay);
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
+          if (ownerCurrent()) connect(); else stopForAccountChange();
+        }, delay);
       }
 
       function realtimeError(status, cause) {
@@ -502,11 +707,12 @@
 
       async function connect() {
         if (stopped) return;
+        if (!ownerCurrent()) { stopForAccountChange(); return; }
         attempt += 1;
         const myAttempt = ++attemptSeq;
         let sb;
         try {
-          sb = await client();
+          sb = await client({ uid: ownerUid });
           // O Realtime avalia a RLS com o JWT da sessão; garante o token
           // atual no socket antes de assinar (e a cada reconexão).
           if (typeof sb.auth?.getSession === "function" && typeof sb.realtime?.setAuth === "function") {
@@ -514,23 +720,25 @@
             if (error) throw toDataError(error, "Confirmar a sessão para o Realtime");
             const token = data?.session?.access_token;
             if (!token) throw new Error("Sessão expirada. Entre novamente para receber atualizações em tempo real.");
+            /* JWT de outra conta (troca no meio do getSession): não assina. */
+            const sessionUid = data?.session?.user?.id;
+            if (sessionUid && sessionUid !== ownerUid) throw staleSessionError();
+            if (!ownerCurrent()) throw staleSessionError();
             sb.realtime.setAuth(token);
           }
         } catch (error) {
           if (stopped || myAttempt !== attemptSeq) return;
-          if (!account() || account().demo) {
-            // Logout no meio da reconexão: encerra em vez de tentar para sempre.
-            stopped = true;
-            clearTimers();
-            dropChannel();
-            notifyStatus("CLOSED", null);
-            if (!settled) { settled = true; rejectFirst(error); }
+          if (!ownerCurrent() || error?.code === "SF_STALE_SESSION") {
+            // Logout/troca no meio da (re)conexão: encerra em vez de
+            // tentar para sempre ou assinar sob a conta nova.
+            stopForAccountChange();
             return;
           }
           failAttempt(error.sfDataError ? error : toDataError(error, `Assinar atualizações de "${table}"`), "CHANNEL_ERROR");
           return;
         }
         if (stopped || myAttempt !== attemptSeq) return;
+        if (!ownerCurrent()) { stopForAccountChange(); return; }
         sbRef = sb;
         if (typeof sb.channel !== "function") {
           failAttempt(new Error("Cliente Supabase sem suporte a Realtime."), "CHANNEL_ERROR");
@@ -541,6 +749,7 @@
         channel = myChannel;
         const deliver = payload => {
           if (stopped) return;
+          if (!ownerCurrent()) { stopForAccountChange(); return; }
           try { callback(payload); }
           catch (error) { console.error(`Santa Força: erro ao tratar atualização de "${table}"`, error); }
         };
@@ -552,6 +761,7 @@
 
         timeoutTimer = setTimeout(() => {
           if (stopped || channel !== myChannel) return;
+          if (!ownerCurrent()) { stopForAccountChange(); return; }
           attemptSeq += 1;
           failAttempt(realtimeError("TIMED_OUT", null), "TIMED_OUT");
         }, subscribeTimeoutMs);
@@ -559,6 +769,7 @@
         try {
           myChannel.subscribe((status, cause) => {
             if (stopped || channel !== myChannel) return; // canal antigo/stale
+            if (!ownerCurrent()) { stopForAccountChange(); return; }
             if (status === "SUBSCRIBED") {
               if (channelSubscribed) return; // status repetido: não duplicar refresh
               channelSubscribed = true;
@@ -598,9 +809,14 @@
           throw new Error(`Evento Realtime inválido: ${events.join(", ")}. Use INSERT, UPDATE, DELETE ou *.`);
         }
         pgFilter = normalizeRealtimeFilter(filter);
+        if (!ownerUid) {
+          throw new Error("Entre com uma conta autenticada para assinar atualizações em tempo real.");
+        }
+        if (!ownerCurrent()) throw staleSessionError();
       } catch (error) {
         stopped = true;
-        notifyStatus("CHANNEL_ERROR", error);
+        /* Troca de conta antes de assinar não é falha do canal. */
+        if (error?.code !== "SF_STALE_SESSION") notifyStatus("CHANNEL_ERROR", error);
         settled = true;
         rejectFirst(error);
         return;
@@ -610,7 +826,8 @@
   }
 
   window.SF_DATA = Object.freeze({
-    list, insert, upsert, update, remove, removeWhere,
+    list, listAll, serverNowMs, syncServerClock,
+    insert, upsert, update, remove, removeWhere,
     uploadPrivate, createSignedUrl, removePrivate, downloadPrivate,
     subscribe,
     tables: Object.freeze([...TABLES])

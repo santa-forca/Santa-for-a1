@@ -6,18 +6,18 @@
 //    servidor (cache: "no-store", ignorando também o cache HTTP) e só usa o
 //    cache como reserva offline. Assim, avisos/tema/logo novos chegam mesmo
 //    se alguém esquecer de subir a versão do cache abaixo.
-// 2) Cache versionado: a cada publicação, suba CACHE_NAME (v317 -> v318...).
+// 2) Cache versionado: a cada publicação, suba CACHE_NAME (v320 -> v321...).
 //    Na ativação, todos os caches antigos são apagados.
 // 3) Supabase/Realtime NUNCA passa pelo cache: qualquer chamada cross-origin,
 //    qualquer método != GET e qualquer rota da API do Supabase vai direto
 //    para a rede, sem respondWith e sem gravar nada.
-const CACHE_NAME = "santa-forca-shell-v318";
+const CACHE_NAME = "santa-forca-shell-v321";
 
-// Somente o shell realmente usado pelo app (mesma allowlist do www no
-// workflow do APK, sem o próprio sw.js): index/demo, manifest, tema, os JS
-// carregados pelo index.html e as logos símbolo/completa. Nada de arquivo
-// morto (styles.css, app.js, ui-v2.css, brand/hero SVG, *-crest.png,
-// app-icon) nem .sql/.md: além de não servirem offline, um arquivo ausente
+// Somente o shell realmente usado pelo site: index/demo (demonstração é só
+// do site; no app nativo o register-sw.js nem registra este SW), manifest,
+// tema, os JS carregados pelo index.html, o SDK do Supabase embutido e as
+// logos/ícones. Nada de arquivo morto nem .sql/.md: além de não servirem
+// offline, um arquivo ausente
 // derrubava o cache.addAll inteiro e o SW novo nunca instalava — o app
 // ficava preso na versão velha.
 const PRECACHE = [
@@ -29,6 +29,7 @@ const PRECACHE = [
   "./modules-v21.js",
   "./sf-chat.js",
   "./supabase-config.js",
+  "./supabase-js-2.120.0.umd.js",
   "./auth-supabase.js",
   "./sf-data-supabase.js",
   "./sf-cloud-app.js",
@@ -41,6 +42,8 @@ const PRECACHE = [
   "./register-sw.js",
   "./santa-forca-logo.png",
   "./santa-forca-simbolo.png",
+  "./santa-forca-icone-192.png",
+  "./santa-forca-icone-512.png",
 ];
 
 const SUPABASE_PATHS = ["/auth/v1/", "/rest/v1/", "/realtime/v1/", "/storage/v1/", "/functions/v1/"];

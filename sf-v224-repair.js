@@ -21,17 +21,28 @@
     toastTimer = setTimeout(() => t.classList.remove('show'), 3200);
   };
 
-  /* A capacidade é um <select> com opções fixas (30/40/50/sem limite). Um limite
-   * remoto fora dessa lista precisa ganhar uma opção, senão o select fica vazio
-   * e o próximo salvamento trocaria o limite silenciosamente. */
+  /* Limite de atletas ativos: opções rápidas (30/40/50/sem limite) ou
+   * "Outro número…" com campo livre para o ADM digitar qualquer valor.
+   * Um limite remoto fora das opções rápidas cai no campo livre já
+   * preenchido, senão o select ficaria vazio e o próximo salvamento
+   * trocaria o limite silenciosamente. */
+  function syncCapacityCustom() {
+    const select = $('projectCapacity'), wrap = $('projectCapacityCustomWrap');
+    if (select && wrap) wrap.hidden = select.value !== '__custom__';
+  }
   function setCapacity(limit) {
     const select = $('projectCapacity');
     if (!select) return;
-    const label = limit == null ? 'Sem limite definido' : `${limit} atletas`;
-    if (![...select.options].some(option => option.value === label || option.text === label)) {
-      select.add(new Option(label, label));
+    // Limite 0/negativo = sem limite, igual ao servidor.
+    const label = limit == null || !(Number(limit) > 0) ? 'Sem limite definido' : `${limit} atletas`;
+    if ([...select.options].some(option => option.value === label)) {
+      select.value = label;
+    } else if (limit != null && Number(limit) > 0 && Number.isFinite(Number(limit))) {
+      select.value = '__custom__';
+      const custom = $('projectCapacityCustom');
+      if (custom) custom.value = Number(limit);
     }
-    select.value = label;
+    syncCapacityCustom();
   }
 
   /* Publica o que o Supabase confirmou na forma normalizada que o
@@ -42,7 +53,7 @@
     const settings = {
       name: data.project_name || 'Santa Força',
       description: data.project_description || '',
-      athleteLimit: data.athlete_limit == null || !Number.isFinite(Number(data.athlete_limit))
+      athleteLimit: data.athlete_limit == null || !Number.isFinite(Number(data.athlete_limit)) || Number(data.athlete_limit) <= 0
         ? null
         : Number(data.athlete_limit)
     };
@@ -56,11 +67,18 @@
     return settings;
   }
 
+  /* null = sem limite; undefined = número livre inválido (não salvar). */
   const limitValue = () => {
     const value = $('projectCapacity')?.value || '';
     if (value === 'Sem limite definido') return null;
+    if (value === '__custom__') {
+      const parsed = Number.parseInt($('projectCapacityCustom')?.value || '', 10);
+      return Number.isInteger(parsed) && parsed >= 1 && parsed <= 9999 ? parsed : undefined;
+    }
     const parsed = Number.parseInt(value.match(/\d+/)?.[0] || '', 10);
-    return Number.isInteger(parsed) && parsed >= 0 ? parsed : null;
+    // "0 atletas" gravado por versão antiga vira sem limite (null),
+    // nunca teto zero: é a mesma leitura da trava no servidor.
+    return Number.isInteger(parsed) && parsed >= 1 ? parsed : null;
   };
 
   async function loadSettings() {
@@ -87,6 +105,11 @@
     const button = $('saveProjectSettings');
     const name = $('projectName')?.value.trim() || '';
     if (!name) return notify('Informe o nome do projeto antes de salvar.');
+    if (limitValue() === undefined) {
+      notify('Informe um número válido de atletas ativos (1 ou mais) ou escolha outra opção de limite.');
+      $('projectCapacityCustom')?.focus();
+      return;
+    }
     if (button) button.disabled = true;
     try {
       const sb = await client();
@@ -100,14 +123,14 @@
       };
       const { data, error } = await sb.from('sf_project_settings').upsert(payload, { onConflict: 'id' }).select().single();
       if (error) throw error;
-      if (!data) throw new Error('O Supabase não confirmou a gravação.');
+      if (!data) throw new Error('O servidor não confirmou a gravação.');
       setCapacity(data.athlete_limit);
       /* Espelho apenas do que o Supabase confirmou: o index.html pré-preenche os
        * campos a partir dessas chaves antes da sessão ser restaurada, e o
        * núcleo lê SF_PROJECT_SETTINGS para a checagem de capacidade. */
       publishSettings(data);
-      notify('Configurações confirmadas pelo Supabase.');
-    } catch (e) { notify(`Falha ao salvar no Supabase: ${e.message || e}`); }
+      notify('Configurações do projeto salvas.');
+    } catch (e) { notify(`Não foi possível salvar as configurações: ${e.message || e}`); }
     finally { if (button) button.disabled = false; }
   }
 
@@ -180,7 +203,7 @@
       if (!list || !count) return;
       loading = true;
       if (button) button.disabled = true;
-      list.textContent = 'Consultando fichas no Supabase...';
+      list.textContent = 'Consultando fichas da equipe...';
       try {
         let rows;
         try {
@@ -236,6 +259,8 @@
     /* Substitui o salvamento apenas local do index.html pelo salvamento
      * confirmado no Supabase; nenhum outro handler é tocado. */
     if ($('saveProjectSettings')) $('saveProjectSettings').onclick = saveSettings;
+    $('projectCapacity')?.addEventListener('change', syncCapacityCustom);
+    syncCapacityCustom();
     mountPending();
     loadSettings();
   }

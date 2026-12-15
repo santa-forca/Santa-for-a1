@@ -46,8 +46,9 @@ lembretes, galeria, documentos e placar ao vivo deixaram de ser só
   `team_media`/`team_documents`, abertura por URL assinada de 1 hora.
   Vídeo da galeria continua sendo link externo (YouTube/Vimeo/MP4),
   agora salvo na nuvem (`kind='video'`).
-- **Demonstração sem conta:** continua local, rotulada como demonstração
-  em todas as telas e mensagens.
+- **Demonstração sem conta:** existe somente no site, local e rotulada
+  como demonstração. O aplicativo nativo (APK) não tem modo demonstração:
+  nele, só conta real.
 - **Limite atual:** cada módulo carrega os 500 registros mais recentes.
 
 ## Teste

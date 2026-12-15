@@ -1,3 +1,5 @@
+> **Documento histórico da versão 2.2.6** (inclusive o nome do cache do service worker citado abaixo). Para gerar/instalar o APK atual, siga `APK-BUILD-INSTRUCOES.md`; a versão vigente está em `manifest.webmanifest`.
+
 # Santa Força 2.2.6 — instalação e atualização
 
 ## Publicar os arquivos do aplicativo

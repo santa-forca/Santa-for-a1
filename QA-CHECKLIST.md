@@ -1,5 +1,9 @@
 # Santa Força — QA / Checklist pós-correção
 
+> **HISTÓRICO (14/12/2026):** retrato de antes das correções dos dez
+> agentes. `app.js`, `cordova*.js` e `theme-customizer.js` já foram
+> apagados; menções a eles abaixo são do estado antigo, não do atual.
+
 > **Snapshot:** 2026-12-14 22:33 UTC (19:33 America/Fortaleza), sobre o estado atual da pasta.
 > **⚠️ Outros agentes estão corrigindo em paralelo** — durante este QA, `app.js` (22:33:29),
 > `sw.js` (22:33:37), `register-sw.js` (22:33:40) e `theme-customizer.js` (22:33:42) foram
@@ -20,7 +24,7 @@ os riscos são de integração (seção 3).
 
 **Repetir ao final das correções:**
 ```bash
-cd ~/workspace/santa-fossa && for f in *.js; do node --check "$f" && echo "OK $f"; done
+cd ~/workspace/santa-forca/repo && for f in *.js; do node --check "$f" && echo "OK $f"; done
 ```
 
 ## 2. Inventário de UI nativa (select / date / time / confirm / alert / prompt)

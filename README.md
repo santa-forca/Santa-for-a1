@@ -1,3 +1,5 @@
+> **Documento histórico da versão 2.2.6.** Não descreve o estado atual: hoje o tema é preto, laranja e creme/branco (logo nova SF); dados e módulos na nuvem (Supabase); demonstração somente no site — o aplicativo nativo (APK) não tem modo demonstração, e a versão vigente está em `manifest.webmanifest`. O texto abaixo fica como registro daquela entrega.
+
 # Santa Força — Gestão Esportiva 2.2.6
 
 PWA mobile-first do projeto social Santa Força. Esta versão continua o projeto existente e mantém a identidade visual preta e dourada, com os elementos originais da Paraíba.

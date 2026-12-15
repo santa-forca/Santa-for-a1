@@ -31,6 +31,15 @@
     return window.confirm(message);
   }
   let busy = false;
+  let loadQueued = false;
+  // Recuperação da carga inicial: abrir sem internet não pode deixar o
+  // núcleo (e o Realtime principal) morto até fechar e abrir o app.
+  // Falha total agenda nova tentativa com espera crescente e o evento
+  // "online" recarrega na hora; tudo coalescido (sem rajada de cargas).
+  let cloudRetryTimer = null;
+  let cloudRetryDelay = 5000;
+  let cloudOnlineTimer = null;
+  let lastCloudAttemptAt = 0;
   const MODULE_NAMES = ["athletes", "trainings", "attendance", "games", "notices"];
   window.SF_MODULE_STATUS = window.SF_MODULE_STATUS || {};
   MODULE_NAMES.forEach((name) => {
@@ -75,6 +84,21 @@
   let cloudNotices = [];
   let cloudGames = [];
   let cloudAttendanceRows = [];
+  // Truncamento honesto: se uma lista bater o teto de segurança da
+  // paginação, fica registrado aqui, vai no evento e aparece em banner —
+  // registro nenhum some da tela/sininho em silêncio.
+  window.SF_LIST_TRUNCATED = window.SF_LIST_TRUNCATED || {};
+  const TRUNCATED_LABELS = { notices: "comunicados", trainings: "treinos", athletes: "atletas", attendance: "chamadas", games: "jogos", exercise_library: "exercícios", team_lineups: "escalações" };
+  function noteTruncation(table, truncated, count) {
+    const was = !!window.SF_LIST_TRUNCATED[table];
+    if (truncated) window.SF_LIST_TRUNCATED[table] = true;
+    else delete window.SF_LIST_TRUNCATED[table];
+    if (truncated && !was) {
+      banner(`Mostrando os ${count} registros mais recentes de ${TRUNCATED_LABELS[table] || table}; há registros mais antigos na nuvem além do limite de leitura desta tela.`, "error");
+    }
+    return !!truncated;
+  }
+  const truncatedTables = () => Object.keys(window.SF_LIST_TRUNCATED).filter(t => window.SF_LIST_TRUNCATED[t]);
 
   // SUBSCRIBED (assinatura confirmada) e RECONNECTED (reconexão) são só
   // sinal de "relê a tabela": o refresh acontece, mas sem toast de
@@ -103,6 +127,7 @@
     let retry = null;
     let retryDelay = 5000;
     let refreshing = false;
+    let ownerId = null;
     let refreshQueued = false;
     let lastPayload = null;
 
@@ -135,9 +160,21 @@
     }
 
     async function start() {
-      if (!window.SF_CLOUD_READY || !window.SF_DATA?.subscribe || unsubscribe || subscribing) return;
+      // Troca de conta sem sf:signed-out: canal da conta anterior morre
+      // e reassina para a conta nova (senão o núcleo fica sem realtime).
+      if ((unsubscribe || subscribing) && ownerId && window.SF_AUTH_USER?.id && ownerId !== window.SF_AUTH_USER.id) stop();
+      if (unsubscribe || subscribing) return;
+      if (!window.SF_CLOUD_READY || !window.SF_DATA?.subscribe) {
+        // Carga inicial ainda não confirmou a nuvem (ex.: abriu offline):
+        // não é desistência — a recarga de recuperação liga os canais
+        // assim que os dados chegarem.
+        const account = window.SF_AUTH_USER;
+        if (account && !account.demo) scheduleCloudRetry(account.id);
+        return;
+      }
       const gen = ++generation;
       const accountId = window.SF_AUTH_USER?.id;
+      ownerId = accountId || null;
       subscribing = window.SF_DATA.subscribe(table, schedule);
       try {
         const stop = await subscribing;
@@ -174,7 +211,7 @@
       clearTimeout(debounce); clearTimeout(retry);
       debounce = retry = null;
       retryDelay = 5000;
-      refreshQueued = false; lastPayload = null;
+      refreshQueued = false; lastPayload = null; ownerId = null;
       const fn = unsubscribe;
       unsubscribe = null;
       subscribing = null;
@@ -212,9 +249,9 @@
   async function refreshCloudNotices(payload = null) {
     const userId = window.SF_AUTH_USER?.id;
     const previousIds = new Set(cloudNotices.map(n => n.id));
-    const rows = await listRemote("notices", {
-      order: { column: "published_at", ascending: false },
-      limit: 100
+    // Sem teto de 100 — aviso antigo não some do sininho em silêncio.
+    const { rows, truncated } = await listRemoteAll("notices", {
+      order: { column: "published_at", ascending: false }
     });
     const appState = state();
     if (!appState || !window.SF_AUTH_USER || window.SF_AUTH_USER.demo || window.SF_AUTH_USER.id !== userId) return;
@@ -229,7 +266,7 @@
     }
     renderSharedViews();
     renderNoticesContainerState();
-    window.dispatchEvent(new CustomEvent("sf:notices-updated", { detail: { count: cloudNotices.length } }));
+    window.dispatchEvent(new CustomEvent("sf:notices-updated", { detail: { count: cloudNotices.length, truncated } }));
     // Atleta é avisado na hora; o ADM que publicou já recebe o retorno no form.
     if (isStudent()) {
       const inserted = payload?.eventType === "INSERT" && payload.new
@@ -256,7 +293,7 @@
   // O registro do treino/jogo continua no calendário/histórico (chamada e
   // placar não são apagados); só o aviso do dia expira.
   function localToday() {
-    const d = new Date();
+    const d = new Date(window.SF_SERVER_NOW_MS?.() ?? Date.now());
     const pad = (n) => String(n).padStart(2, "0");
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   }
@@ -324,7 +361,7 @@
   async function refreshCloudTrainings(payload = null) {
     const userId = window.SF_AUTH_USER?.id;
     const previousIds = new Set((state()?.trainings || []).map(t => t.id));
-    const rows = await listRemote("trainings", {
+    const { rows, truncated } = await listRemoteAll("trainings", {
       order: { column: "training_date", ascending: true }
     });
     const appState = state();
@@ -336,7 +373,7 @@
     syncEnhancements(appState);
     if (!window.sfEnhancements?.setCloudData) window.sfEnhancements?.renderCalendar?.();
     renderSharedViews();
-    window.dispatchEvent(new CustomEvent("sf:trainings-updated", { detail: { count: appState.trainings.length } }));
+    window.dispatchEvent(new CustomEvent("sf:trainings-updated", { detail: { count: appState.trainings.length, truncated } }));
     checkTodayEvents();
     if (isStudent()) {
       const inserted = payload?.eventType === "INSERT" && payload.new
@@ -368,10 +405,10 @@
       // colunas quebrava a ficha inteira se uma coluna nova (peso, camisa,
       // archived_at) ainda não existisse no banco.
       return account.athleteId
-        ? listRemote("athletes", { filters: { id: account.athleteId } })
-        : Promise.resolve([]);
+        ? listRemoteAll("athletes", { filters: { id: account.athleteId } })
+        : Promise.resolve({ rows: [], truncated: false });
     }
-    return listRemote("athletes", { order: { column: "name", ascending: true } });
+    return listRemoteAll("athletes", { order: { column: "name", ascending: true } });
   }
 
   // Ativos e arquivados são listas separadas: arquivado sai do elenco,
@@ -389,14 +426,14 @@
   function attendanceQuery(account) {
     if (account.role === "student") {
       return account.athleteId
-        ? listRemote("attendance", { filters: { athlete_id: account.athleteId }, order: { column: "marked_at", ascending: false } })
-        : Promise.resolve([]);
+        ? listRemoteAll("attendance", { filters: { athlete_id: account.athleteId }, order: { column: "marked_at", ascending: false } })
+        : Promise.resolve({ rows: [], truncated: false });
     }
-    return listRemote("attendance", { order: { column: "marked_at", ascending: false } });
+    return listRemoteAll("attendance", { order: { column: "marked_at", ascending: false } });
   }
 
   function gamesQuery(account) {
-    return listRemote("games", {
+    return listRemoteAll("games", {
       select: account.role === "student" ? "id,opponent,game_date,game_time,place,home_score,away_score,created_at" : "*",
       order: { column: "game_date", ascending: true }
     });
@@ -408,7 +445,7 @@
   async function refreshCloudAthletes(payload = null) {
     const account = window.SF_AUTH_USER;
     if (!account || account.demo) return;
-    const rows = await athleteQuery(account);
+    const { rows, truncated } = await athleteQuery(account);
     const appState = state();
     if (!appState || !window.SF_AUTH_USER || window.SF_AUTH_USER.demo || window.SF_AUTH_USER.id !== account.id) return;
     const split = await splitAthletes(rows);
@@ -417,7 +454,7 @@
     appState.archivedAthletes = split.archived;
     setModuleStatus("athletes", "ready", null);
     renderSharedViews();
-    window.dispatchEvent(new CustomEvent("sf:athletes-updated", { detail: { count: appState.athletes.length, eventType: payload?.eventType || null } }));
+    window.dispatchEvent(new CustomEvent("sf:athletes-updated", { detail: { count: appState.athletes.length, truncated, eventType: payload?.eventType || null } }));
     if (isStudent() && (payload?.eventType === "INSERT" || payload?.eventType === "UPDATE")) {
       toast("Sua ficha foi atualizada pelo projeto.");
     }
@@ -428,7 +465,7 @@
   async function refreshCloudAttendance(payload = null) {
     const account = window.SF_AUTH_USER;
     if (!account || account.demo) return;
-    const rows = await attendanceQuery(account);
+    const { rows, truncated } = await attendanceQuery(account);
     const appState = state();
     if (!appState || !window.SF_AUTH_USER || window.SF_AUTH_USER.demo || window.SF_AUTH_USER.id !== account.id) return;
     appState.attendance = convertAttendance(rows);
@@ -436,7 +473,7 @@
     appState.attendanceRows = rows;
     setModuleStatus("attendance", "ready", null);
     renderSharedViews();
-    window.dispatchEvent(new CustomEvent("sf:attendance-updated", { detail: { count: rows.length, eventType: payload?.eventType || null } }));
+    window.dispatchEvent(new CustomEvent("sf:attendance-updated", { detail: { count: rows.length, truncated, eventType: payload?.eventType || null } }));
     if (isStudent() && (payload?.eventType === "INSERT" || payload?.eventType === "UPDATE")) {
       toast("Sua frequência foi atualizada.");
     }
@@ -448,7 +485,7 @@
     const account = window.SF_AUTH_USER;
     if (!account || account.demo) return;
     const previousIds = new Set(cloudGames.map(g => g.id));
-    const rows = await gamesQuery(account);
+    const { rows, truncated } = await gamesQuery(account);
     const appState = state();
     if (!appState || !window.SF_AUTH_USER || window.SF_AUTH_USER.demo || window.SF_AUTH_USER.id !== account.id) return;
     cloudGames = rows.map(row => mapGame(row, account.role !== "student"));
@@ -458,7 +495,7 @@
     if (!window.sfEnhancements?.setCloudData) window.sfEnhancements?.renderGames?.();
     renderSharedViews();
     renderGamesContainerState();
-    window.dispatchEvent(new CustomEvent("sf:games-updated", { detail: { count: cloudGames.length, eventType: payload?.eventType || null } }));
+    window.dispatchEvent(new CustomEvent("sf:games-updated", { detail: { count: cloudGames.length, truncated, eventType: payload?.eventType || null } }));
     checkTodayEvents();
     if (isStudent()) {
       const inserted = payload?.eventType === "INSERT" && payload.new
@@ -488,14 +525,14 @@
     // Relê a biblioteca para validar a consulta (erro aqui vira banner, não
     // silêncio) e informar a contagem; a tela refaz a própria leitura ao
     // renderizar, incluindo os links assinados dos vídeos.
-    const rows = await listRemote("exercise_library", { order: { column: "created_at", ascending: false } });
+    const { rows, truncated } = await listRemoteAll("exercise_library", { order: { column: "created_at", ascending: false } });
     if (!window.SF_AUTH_USER || window.SF_AUTH_USER.demo || window.SF_AUTH_USER.id !== account.id) return;
     const searchTerm = $("sfExerciseSearch")?.value || "";
     const category = $("sfExerciseCategory")?.value || "";
     if (!searchTerm && !category && canRerenderModulePage("page-exercises")) {
       window.sfModulesV21?.render?.("exercises");
     }
-    window.dispatchEvent(new CustomEvent("sf:exercise-library-updated", { detail: { count: rows.length, eventType: payload?.eventType || null } }));
+    window.dispatchEvent(new CustomEvent("sf:exercise-library-updated", { detail: { count: rows.length, truncated, eventType: payload?.eventType || null } }));
     if (isStudent() && payload?.eventType === "INSERT" && payload.new?.is_published !== false) {
       toast(`Novo exercício na biblioteca: ${payload.new?.name || "material de treino"}`);
     }
@@ -504,12 +541,12 @@
   async function refreshCloudLineups(payload = null) {
     const account = window.SF_AUTH_USER;
     if (!account || account.demo) return;
-    const rows = await listRemote("team_lineups", { order: { column: "created_at", ascending: false } });
+    const { rows, truncated } = await listRemoteAll("team_lineups", { order: { column: "created_at", ascending: false } });
     if (!window.SF_AUTH_USER || window.SF_AUTH_USER.demo || window.SF_AUTH_USER.id !== account.id) return;
     if (canRerenderModulePage("page-lineup")) {
       window.sfModulesV21?.render?.("lineup");
     }
-    window.dispatchEvent(new CustomEvent("sf:team-lineups-updated", { detail: { count: rows.length, eventType: payload?.eventType || null } }));
+    window.dispatchEvent(new CustomEvent("sf:team-lineups-updated", { detail: { count: rows.length, truncated, eventType: payload?.eventType || null } }));
     if (isStudent() && payload?.eventType === "INSERT") toast("Nova escalação publicada.");
     else if (isStudent() && payload?.eventType === "UPDATE") toast("Escalação atualizada.");
   }
@@ -531,16 +568,21 @@
       // Sem linha de configurações, o limite é DESCONHECIDO: não manter
       // um valor antigo fingindo que ele vale para esta sessão.
       delete window.SF_PROJECT_SETTINGS;
+    window.SF_LIST_TRUNCATED = {};
       return;
     }
     // Forma pública normalizada, consumida pela checagem de capacidade
     // do cadastro manual de atleta (athleteLimit null = sem limite).
+    // Limite 0/negativo = SEM limite, igual ao servidor
+    // (sf_athletes_capacity_guard_fn: "v_limit <= 0" não barra ninguém);
+    // tratar 0 como teto barraria todo cadastro novo no cliente.
+    const rawLimit = Number(settings.athlete_limit);
     const normalized = {
       name: settings.project_name || "Santa Força",
       description: settings.project_description || "",
-      athleteLimit: settings.athlete_limit == null || !Number.isFinite(Number(settings.athlete_limit))
+      athleteLimit: settings.athlete_limit == null || !Number.isFinite(rawLimit) || rawLimit <= 0
         ? null
-        : Number(settings.athlete_limit)
+        : rawLimit
     };
     window.SF_PROJECT_SETTINGS = normalized;
     const setField = (id, value) => {
@@ -551,16 +593,22 @@
     setField("projectDescription", settings.project_description || "");
     const capacity = $("projectCapacity");
     if (capacity && document.activeElement !== capacity) {
-      const label = settings.athlete_limit == null ? "Sem limite definido" : `${settings.athlete_limit} atletas`;
-      if (![...capacity.options].some(option => option.value === label || option.text === label)) {
-        capacity.add(new Option(label, label));
+      const label = normalized.athleteLimit == null ? "Sem limite definido" : `${normalized.athleteLimit} atletas`;
+      if ([...capacity.options].some(option => option.value === label)) {
+        capacity.value = label;
+      } else if (normalized.athleteLimit != null) {
+        // Limite fora das opções rápidas: usa o campo livre, sem inventar opção.
+        capacity.value = "__custom__";
+        const custom = $("projectCapacityCustom");
+        if (custom) custom.value = normalized.athleteLimit;
+        const wrap = $("projectCapacityCustomWrap");
+        if (wrap) wrap.hidden = false;
       }
-      capacity.value = label;
     }
     try {
       localStorage.setItem("sf-project-name", settings.project_name || "Santa Força");
       localStorage.setItem("sf-project-description", settings.project_description || "");
-      localStorage.setItem("sf-project-capacity", settings.athlete_limit == null ? "Sem limite definido" : `${settings.athlete_limit} atletas`);
+      localStorage.setItem("sf-project-capacity", normalized.athleteLimit == null ? "Sem limite definido" : `${normalized.athleteLimit} atletas`);
     } catch { /* espelho local é só pré-preenchimento; a fonte é a nuvem */ }
     window.dispatchEvent(new CustomEvent("sf:project-settings", { detail: normalized }));
     window.dispatchEvent(new CustomEvent("sf:project-settings-updated", { detail: { settings: normalized, eventType: payload?.eventType || null } }));
@@ -675,15 +723,81 @@
     if (!window.SF_DATA) throw new Error("A camada de dados Supabase não foi carregada.");
     return window.SF_DATA.list(table, options);
   }
+  // Lista principal SEM teto silencioso: pagina até o fim (SF_DATA.listAll)
+  // e devolve {rows, truncated}. Sem listAll (camada antiga), list() já
+  // pagina e expõe rows.truncated.
+  async function listRemoteAll(table, options = {}) {
+    if (!window.SF_DATA) throw new Error("A camada de dados Supabase não foi carregada.");
+    if (typeof window.SF_DATA.listAll === "function") {
+      const paged = await window.SF_DATA.listAll(table, options);
+      noteTruncation(table, paged.truncated, paged.rows.length);
+      return paged;
+    }
+    const rows = await window.SF_DATA.list(table, options);
+    noteTruncation(table, !!rows.truncated, rows.length);
+    return { rows, truncated: !!rows.truncated };
+  }
+
+  function cancelCloudRetry(resetDelay = false) {
+    clearTimeout(cloudRetryTimer);
+    cloudRetryTimer = null;
+    if (resetDelay) cloudRetryDelay = 5000;
+  }
+
+  // Nova tentativa da carga do núcleo enquanto a MESMA conta estiver
+  // conectada e a nuvem ainda não tiver confirmado (SF_CLOUD_READY
+  // falso). Logout cancela; sucesso cancela e zera a espera. A recarga
+  // em si não gera toast de novidade: quem avisa é o sininho, comparando
+  // com o que a conta já conhecia (carga que falhou não vira "base").
+  function scheduleCloudRetry(accountId) {
+    if (cloudRetryTimer || !accountId) return;
+    const delay = cloudRetryDelay;
+    cloudRetryDelay = Math.min(cloudRetryDelay * 2, 60000);
+    cloudRetryTimer = setTimeout(() => {
+      cloudRetryTimer = null;
+      const account = window.SF_AUTH_USER;
+      if (!account || account.demo || account.id !== accountId) return;
+      if (window.SF_CLOUD_READY) { cloudRetryDelay = 5000; return; }
+      if (busy) { scheduleCloudRetry(accountId); return; }
+      loadCloudState();
+    }, delay);
+    cloudRetryTimer?.unref?.();
+  }
+
+  // Volta da conexão / volta para o app: se o núcleo não confirmou a
+  // nuvem (ou algum módulo ficou em erro), recarrega uma única vez.
+  // Se já está tudo pronto, só reafirma os canais Realtime (start é
+  // idempotente: canal ativo/assinando não duplica nem relê a tabela).
+  function recoverCloudCore() {
+    const account = window.SF_AUTH_USER;
+    if (!account || account.demo || busy) return;
+    const moduleError = MODULE_NAMES.some(name => window.SF_MODULE_STATUS[name]?.status === "error");
+    if (window.SF_CLOUD_READY && !moduleError) { startAllRealtime(); return; }
+    cancelCloudRetry(true);
+    loadCloudState();
+  }
 
   async function loadCloudState() {
     const appState = state();
     const account = window.SF_AUTH_USER;
     if (!appState || !account || account.demo) return;
-    if (busy) { setTimeout(loadCloudState, 800); return; }
+    if (busy) {
+      // Uma recarga enfileirada no máximo: online/pageshow repetidos
+      // durante a carga não viram rajada de cargas em sequência.
+      if (!loadQueued) {
+        loadQueued = true;
+        setTimeout(() => { loadQueued = false; loadCloudState(); }, 800)?.unref?.();
+      }
+      return;
+    }
     busy = true;
+    lastCloudAttemptAt = Date.now();
+    cancelCloudRetry(); // esta tentativa substitui a agendada; se falhar, reagenda
     const loadUid = account.id;
     window.SF_CLOUD_READY = false;
+    // Status "loading" ANTES de limpar a tela: lista vazia de carga em
+    // andamento nunca é tratada como base autoritativa pelo sininho.
+    MODULE_NAMES.forEach((m) => setModuleStatus(m, "loading", null));
     // Limpa o estado legado em memória assim que uma conta real entra. Isso evita
     // exibir por alguns instantes dados locais de outra conta enquanto a nuvem carrega.
     appState.athletes = [];
@@ -698,9 +812,12 @@
     cloudGames = [];
     cloudNotices = [];
     window.SF_CLOUD_NOTICES = [];
+    window.SF_CLOUD_TRAININGS = [];
     if (window.sfEnhancements?.setCloudData) window.sfEnhancements.setCloudData({ trainings: [], games: [], notices: [], notifications: [] });
     if (typeof window.SF_APP_REFRESH === "function") window.SF_APP_REFRESH();
     if (window.sfUIv2?.refresh) window.sfUIv2.refresh();
+    renderGamesContainerState();
+    renderNoticesContainerState();
     banner("Conectando ao Supabase e carregando os dados compartilhados…", "info");
 
     try {
@@ -709,21 +826,18 @@
       // Sem athlete_id, libera os módulos compartilhados, mas não consulta fichas/frequências de terceiros.
       // (athleteQuery/attendanceQuery/gamesQuery são as mesmas consultas que
       // os refreshes Realtime usam, para a tela nunca divergir da carga inicial.)
-      MODULE_NAMES.forEach((m) => setModuleStatus(m, "loading", null));
-      renderGamesContainerState();
-      renderNoticesContainerState();
-
       const [athleteRes, trainingRes, attendanceRes, gameRes, noticeRes] = await Promise.allSettled([
         athleteQuery(account),
-        listRemote("trainings", { order: { column: "training_date", ascending: true } }),
+        listRemoteAll("trainings", { order: { column: "training_date", ascending: true } }),
         attendanceQuery(account),
         gamesQuery(account),
-        listRemote("notices", { order: { column: "published_at", ascending: false }, limit: 100 })
+        // Sem teto de 100 — o sininho recebe todos os comunicados.
+        listRemoteAll("notices", { order: { column: "published_at", ascending: false } })
       ]);
       if (!window.SF_AUTH_USER || window.SF_AUTH_USER.id !== loadUid) return; // trocou de conta durante a carga
 
       if (athleteRes.status === "fulfilled") {
-        const split = await splitAthletes(athleteRes.value);
+        const split = await splitAthletes(athleteRes.value.rows);
         if (!window.SF_AUTH_USER || window.SF_AUTH_USER.id !== loadUid) return;
         appState.athletes = split.active;
         appState.archivedAthletes = split.archived;
@@ -735,8 +849,8 @@
       }
 
       if (trainingRes.status === "fulfilled") {
-        appState.trainings = trainingRes.value.filter(row => !row.archived_at).map(mapTraining);
-        appState.archivedTrainings = trainingRes.value.filter(row => !!row.archived_at).map(mapTraining);
+        appState.trainings = trainingRes.value.rows.filter(row => !row.archived_at).map(mapTraining);
+        appState.archivedTrainings = trainingRes.value.rows.filter(row => !!row.archived_at).map(mapTraining);
         setModuleStatus("trainings", "ready", null);
       } else {
         appState.trainings = [];
@@ -745,9 +859,9 @@
       }
 
       if (attendanceRes.status === "fulfilled") {
-        appState.attendance = convertAttendance(attendanceRes.value);
-        cloudAttendanceRows = attendanceRes.value;
-        appState.attendanceRows = attendanceRes.value;
+        appState.attendance = convertAttendance(attendanceRes.value.rows);
+        cloudAttendanceRows = attendanceRes.value.rows;
+        appState.attendanceRows = attendanceRes.value.rows;
         setModuleStatus("attendance", "ready", null);
       } else {
         appState.attendance = {};
@@ -757,7 +871,7 @@
       }
 
       if (gameRes.status === "fulfilled") {
-        cloudGames = gameRes.value.map(row => mapGame(row, !student));
+        cloudGames = gameRes.value.rows.map(row => mapGame(row, !student));
         appState.games = cloudGames;
         setModuleStatus("games", "ready", null);
       } else {
@@ -767,7 +881,7 @@
       }
 
       if (noticeRes.status === "fulfilled") {
-        cloudNotices = noticeRes.value.map(mapNotice);
+        cloudNotices = noticeRes.value.rows.map(mapNotice);
         appState.notices = [...cloudNotices].reverse(); // cronológico p/ renderNotices (reverse)
         setModuleStatus("notices", "ready", null);
       } else {
@@ -776,18 +890,34 @@
         setModuleStatus("notices", "error", noticeRes.reason?.message || String(noticeRes.reason));
       }
 
-      window.SF_CLOUD_READY = true;
+      // Sem nenhum módulo compartilhado confirmado (treinos, jogos e
+      // comunicados falharam — típico de abrir sem internet), a nuvem
+      // NÃO está pronta: nada de "sincronizado", nada de sf:cloud-loaded
+      // com lista vazia virando base do sininho, e o Realtime principal
+      // só liga na recarga de recuperação (retry agendado + "online").
+      const coreFailed = [trainingRes, gameRes, noticeRes].every(r => r.status === "rejected");
+      const failedModules = MODULE_NAMES.filter(name => window.SF_MODULE_STATUS[name]?.status === "error");
+      window.SF_CLOUD_READY = !coreFailed;
       window.SF_CLOUD_NOTICES = cloudNotices;
+      window.SF_CLOUD_TRAININGS = appState.trainings;
       syncEnhancements(appState);
       if (typeof window.SF_APP_REFRESH === "function") window.SF_APP_REFRESH();
       renderGamesContainerState();
       renderNoticesContainerState();
       if (window.sfUIv2?.refresh) window.sfUIv2.refresh();
-      const allFailed=[athleteRes,trainingRes,attendanceRes,gameRes,noticeRes].every(r=>r.status==="rejected");
-      if (allFailed) { window.SF_CLOUD_READY=false; banner("Sem conexão com o servidor agora. Confira a internet e abra o aplicativo de novo.", "error"); }
-      else banner(`Dados sincronizados com o Supabase. ${student ? (account.athleteId ? "Você está vendo sua ficha e frequência, além dos conteúdos compartilhados." : "Sua conta está ativa. Agenda, jogos e comunicados compartilhados estão disponíveis; a ficha e a frequência aparecerão quando houver identificação segura do cadastro.") : "Cadastros, agenda e chamadas foram carregados do banco."}`, "success");
-      window.dispatchEvent(new CustomEvent("sf:cloud-loaded", { detail: { role: account.role } }));
+      if (coreFailed) {
+        banner("Sem conexão com o servidor agora. Confira a internet: o aplicativo tenta de novo sozinho e sincroniza quando a conexão voltar, sem precisar fechar e abrir.", "error");
+        window.dispatchEvent(new CustomEvent("sf:cloud-failed", { detail: { message: "Sem conexão com o servidor.", failedModules } }));
+        scheduleCloudRetry(loadUid);
+        return;
+      }
+      cancelCloudRetry(true);
+      if (truncatedTables().length) banner(`Dados sincronizados, mas estas listas passaram do limite de leitura e mostram só os registros mais recentes: ${truncatedTables().map(t => TRUNCATED_LABELS[t] || t).join(", ")}. Há registros mais antigos na nuvem.`, "error");
+      else banner(`Dados sincronizados com o Supabase. ${student ? (account.athleteId ? "Você está vendo sua ficha e frequência, além dos conteúdos compartilhados." : "Sua conta está ativa. Agenda, jogos e comunicados compartilhados estão disponíveis; a ficha e a frequência aparecerão quando houver identificação.") : "Tudo sincronizado."}`, "success");
+      // Globais já atualizados ANTES do evento: quem escuta (sininho)
+      // lê a lista desta carga, nunca a vazia da tentativa anterior.
       window.SF_CLOUD_TRAININGS = appState.trainings;
+      window.dispatchEvent(new CustomEvent("sf:cloud-loaded", { detail: { role: account.role, failedModules, truncated: truncatedTables() } }));
       startAllRealtime();
       checkTodayEvents();
     } catch (error) {
@@ -803,11 +933,14 @@
       appState.games = [];
       appState.notices = [];
       window.SF_CLOUD_NOTICES = [];
+      window.SF_CLOUD_TRAININGS = [];
+      MODULE_NAMES.forEach((m) => setModuleStatus(m, "error", error?.message || String(error)));
       if (window.sfEnhancements?.setCloudData) window.sfEnhancements.setCloudData({ trainings: [], games: [], notices: [], notifications: [] });
       if (typeof window.SF_APP_REFRESH === "function") window.SF_APP_REFRESH();
       window.dispatchEvent(new CustomEvent("sf:cloud-failed", { detail: { message: error?.message || "Falha de sincronização" } }));
-      banner(failMessage(error, "Não foi possível carregar os dados compartilhados. O aplicativo não exibirá o cache local como se fosse a base oficial. Verifique a sessão, o esquema e as políticas RLS do Supabase."), "error");
+      banner(failMessage(error, "Não foi possível carregar os dados compartilhados. O aplicativo não exibirá o cache local como se fosse a base oficial e tenta de novo sozinho quando a conexão voltar. Verifique a sessão, o esquema e as políticas RLS do Supabase."), "error");
       console.error("Santa Força: falha ao carregar dados do Supabase", error);
+      if (window.SF_AUTH_USER?.id === loadUid) scheduleCloudRetry(loadUid);
     } finally {
       busy = false;
     }
@@ -901,7 +1034,7 @@
       // arquivados) não é atleta novo: não barra pelo próprio registro.
       const isRetryOfKnown = knownActive?.some(a => a.id === pendingId) ||
         (Array.isArray(appState?.archivedAthletes) && appState.archivedAthletes.some(a => a.id === pendingId));
-      if (!isRetryOfKnown && typeof limit === "number" && Number.isFinite(limit) && limit >= 0 &&
+      if (!isRetryOfKnown && typeof limit === "number" && Number.isFinite(limit) && limit > 0 &&
           knownActive && knownActive.length >= limit) {
         throw new Error(`Limite de atletas atingido: o projeto permite ${limit} atleta(s) ativo(s) e já há ${knownActive.length} no elenco. Arquive um atleta ou aumente a capacidade nas configurações antes de cadastrar um novo. Nada foi salvo.`);
       }
@@ -1003,6 +1136,19 @@
     const appState = state();
     const item = (archived ? appState?.athletes : appState?.archivedAthletes)?.find(a => a.id === id);
     if (archived && !(await sfConfirm(`Arquivar o cadastro de ${item?.name || "atleta"}? O registro e o histórico de frequência ficarão preservados e poderão ser desarquivados.`))) return;
+    if (!archived) {
+      // Desarquivar ocupa vaga: mesma regra do cadastro novo e do
+      // servidor (limite nulo/0 = sem limite; conta só ativos). Avisa
+      // em pt-BR antes de tentar, sem gastar a ida ao Supabase.
+      const limit = window.SF_PROJECT_SETTINGS?.athleteLimit;
+      const activeCount = Array.isArray(appState?.athletes)
+        ? appState.athletes.filter(a => !a.archivedAt).length
+        : null;
+      if (typeof limit === "number" && Number.isFinite(limit) && limit > 0 &&
+          activeCount != null && activeCount >= limit) {
+        throw new Error(`Não foi possível desarquivar ${item?.name || "o atleta"}: o projeto já tem ${activeCount} atleta(s) ativo(s), que é o limite de ${limit}. Arquive outro atleta ou aumente a capacidade nas configurações e tente de novo. Nada foi alterado.`);
+      }
+    }
     try {
       const updated = await window.SF_DATA.update("athletes", id, { archived_at: archived ? new Date().toISOString() : null });
       // Retorno vazio = nenhuma linha alterada (RLS/id inexistente):
@@ -1015,6 +1161,14 @@
     } catch (error) {
       if (missingAthleteColumn(error) !== null) {
         throw new Error("Arquivar ainda não é possível: a coluna archived_at não existe no Supabase. Execute MIGRACAO-ARQUIVAR-ATLETA-E-FICHA.sql no SQL Editor. Nenhum dado foi alterado.");
+      }
+      // Trava de capacidade do servidor (outro ADM ocupou a vaga entre a
+      // checagem daqui e a gravação): mensagem amigável em pt-BR, sem
+      // expor o erro cru do banco.
+      if (/capacidade do projeto atingida/i.test(String(error?.message || ""))) {
+        throw new Error(archived
+          ? "Não foi possível arquivar: a capacidade do projeto foi atingida. Atualize a lista e tente de novo; nada foi alterado."
+          : `Não foi possível desarquivar ${item?.name || "o atleta"}: a capacidade do projeto já foi atingida por atletas ativos. Arquive outro atleta ou aumente a capacidade nas configurações e tente de novo. Nada foi alterado.`);
       }
       throw error;
     }
@@ -1304,11 +1458,35 @@
   }, true);
 
   window.addEventListener("sf:app-auth-ready", loadCloudState);
+  // Recuperação do núcleo: a volta da internet recarrega os dados e
+  // liga o Realtime principal mesmo se o app abriu offline (antes, só
+  // os módulos ouviam "online" e o núcleo ficava morto). Debounce
+  // curto coalesce o liga/desliga da conexão; recoverCloudCore ignora
+  // quem está deslogado/demonstração e não recarrega o que já está pronto.
+  window.addEventListener("online", () => {
+    clearTimeout(cloudOnlineTimer);
+    cloudOnlineTimer = setTimeout(() => { cloudOnlineTimer = null; recoverCloudCore(); }, 250);
+    cloudOnlineTimer?.unref?.();
+  });
+  // Volta do cache de navegação / aba visível de novo (celular que
+  // dormiu offline): se a nuvem nunca confirmou, tenta de novo — com
+  // trava de tempo para não virar rajada a cada troca de aba.
+  const recoverIfStale = () => {
+    if (!window.SF_CLOUD_READY && Date.now() - lastCloudAttemptAt >= 4000) recoverCloudCore();
+  };
+  window.addEventListener("pageshow", event => { if (event.persisted) recoverIfStale(); });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) recoverIfStale(); });
   window.addEventListener("sf:signed-out", () => {
     stopAllRealtime();
+    cancelCloudRetry(true);
+    clearTimeout(cloudOnlineTimer); cloudOnlineTimer = null;
     delete window.SF_PROJECT_SETTINGS;
     window.SF_CLOUD_TRAININGS = [];
     window.SF_CLOUD_READY = false;
+    // Lembretes da conta anterior não ficam atrás da tela de login:
+    // limpa e avisa a central para o contador do sininho zerar.
+    window.SF_REMINDERS = [];
+    MODULE_NAMES.forEach((m) => setModuleStatus(m, "loading", null));
     cloudAttendanceRows = []; cloudGames = []; cloudNotices = [];
     window.SF_CLOUD_NOTICES = [];
     const appState = state();
@@ -1319,22 +1497,23 @@
       if (window.sfEnhancements?.setCloudData) window.sfEnhancements.setCloudData({ trainings: [], games: [], notices: [], notifications: [] });
       if (typeof window.SF_APP_REFRESH === "function") window.SF_APP_REFRESH();
     }
+    window.dispatchEvent(new CustomEvent("sf:reminders-updated", { detail: { count: 0 } }));
     banner("Entre com sua conta para carregar os dados do projeto.", "info");
   });
 
   const style = document.createElement("style");
   style.textContent = `
-    .cloud-state-banner{margin:0 0 16px;padding:12px 14px;border:1px solid #2e609c;border-radius:12px;background:#0b1220;color:#cfe4ff;font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+    .cloud-state-banner{margin:0 0 16px;padding:12px 14px;border:1px solid #c44a12;border-radius:12px;background:#17110b;color:#ebd7c2;font-size:12px;line-height:1.5;overflow-wrap:anywhere}
     .cloud-state-banner[data-kind="success"]{border-color:#356b51;background:#14251d;color:#bde7cd}
     .cloud-state-banner[data-kind="error"]{border-color:#754040;background:#2b1919;color:#ffc7c0}
     .cloud-state-banner[hidden]{display:none!important}
     body.sf-role-student #page-games [data-edit-game],body.sf-role-student #page-games [data-del-game]{display:none!important}
     .dashboard-personal-attendance{display:grid;gap:8px;margin-top:14px}
-    .personal-attendance-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;background:#121416;border:1px solid #34302a;border-radius:10px}
+    .personal-attendance-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;background:#17110b;border:1px solid #34302a;border-radius:10px}
     .personal-attendance-row span{display:grid;gap:3px;min-width:0}
     .personal-attendance-row b{font-size:12px;overflow-wrap:anywhere}
-    .personal-attendance-row small{color:#9a9da3;font-size:10px}
-    .personal-attendance-row strong{font-size:11px;color:#e5c978;white-space:nowrap}
+    .personal-attendance-row small{color:#b8a48d;font-size:10px}
+    .personal-attendance-row strong{font-size:11px;color:#ff8a4c;white-space:nowrap}
     .personal-attendance-row strong[data-status="absent"]{color:#efa1a1}
   `;
   document.head.append(style);

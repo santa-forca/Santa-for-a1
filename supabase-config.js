@@ -8,6 +8,11 @@
  * detectSessionInUrl } (todos true) e usa os padrões do supabase-js v2
  * para realtime (ex.: eventsPerSecond padrão). Adicionar opções neste
  * objeto sem o consumidor lê-las não tem efeito algum.
+ *
+ * A versão do SDK também não fica aqui: ela é exata e embutida
+ * (supabase-js-2.120.0.umd.js, carregado local primeiro por
+ * auth-supabase.js, com fallback de CDN fixado + SRI). Origem,
+ * integridade e como atualizar: SUPABASE-SDK.md.
  */
 window.SF_SUPABASE_CONFIG = Object.freeze({
   projectUrl: "https://eaiblezrfjlnlldfzmgy.supabase.co",
