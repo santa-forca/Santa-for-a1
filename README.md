@@ -1,4 +1,4 @@
-> **Documento histórico da versão 2.2.6.** Não descreve o estado atual: hoje o tema é preto, azul e branco (logo SF azul); dados e módulos na nuvem (Supabase); demonstração somente no site — o aplicativo nativo (APK) não tem modo demonstração, e a versão vigente está em `manifest.webmanifest`. O texto abaixo fica como registro daquela entrega.
+> **Documento histórico da versão 2.2.6.** Não descreve o estado atual: hoje o tema é preto, laranja e creme/branco (logo nova SF); dados e módulos na nuvem (Supabase); demonstração somente no site — o aplicativo nativo (APK) não tem modo demonstração, e a versão vigente está em `manifest.webmanifest`. O texto abaixo fica como registro daquela entrega.
 
 # Santa Força — Gestão Esportiva 2.2.6
 
