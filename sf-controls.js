@@ -333,11 +333,10 @@
      nativo do Android (Copiar/Compartilhar/Traduzir): app de verdade não
      faz isso. Só preventDefault — cliques, botões, arrastar/zoom da foto,
      placar e controles customizados seguem intactos. Liberado onde copiar
-     faz sentido: campo editável (colar/editar) e texto da mensagem do chat. */
+     faz sentido: campo editável (colar/editar). */
   function sfTextoCopiavel(alvo) {
     if (!alvo || typeof alvo.closest !== 'function') return false;
     if (alvo.isContentEditable) return true;
-    if (alvo.closest('.chat-message p')) return true;
     var campo = alvo.closest('input, textarea');
     if (!campo) return false;
     if (campo.tagName === 'TEXTAREA') return true;

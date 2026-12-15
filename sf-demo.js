@@ -182,7 +182,7 @@
 
   function exitDemo() {
     if (!demoActive && !isDemoUser()) return;
-    // Limpa o usuário fictício e avisa os módulos (chat, avisos, nuvem) pelo
+    // Limpa o usuário fictício e avisa os módulos (avisos, nuvem) pelo
     // mesmo evento do logout real — mas sem chamar SF_AUTH.signOut(), para
     // não encerrar uma sessão real guardada neste aparelho.
     delete window.SF_AUTH_USER;
@@ -191,9 +191,6 @@
     clearDemoState(true);
     document.body.classList.remove('app-authenticated', 'sf-role-student');
     delete document.body.dataset.sfRole;
-    const chatWindow = $('chatWindow');
-    if (chatWindow) { chatWindow.hidden = true; chatWindow.classList.remove('open', 'minimized'); chatWindow.setAttribute('aria-hidden', 'true'); }
-    document.body.classList.remove('chat-open');
     const signOut = $('sfSignOut');
     if (signOut) { signOut.hidden = true; signOut.textContent = 'Sair da conta'; }
     const label = $('authModeLabel');

@@ -217,8 +217,6 @@ th, td, .roster-row { border-bottom-color: rgba(255, 71, 87, 0.18) !important; }
 .nav-item.active,
 .setting-tab.active, .setting-tab:hover,
 .custom-option:hover, .custom-option.selected, .custom-select-trigger:after,
-.chat-avatar, .chat-message b, .chat-bubble > b, .chat-message-actions button,
-.chat-file-link, .chat-file-card a, .chat-unread-action, .chat-leave button,
 .create-account-link, .person-card .athlete-edit-btn,
 .dashboard-athlete-links .dashboard-shortcut-grid button,
 .dashboard-shortcut-grid button > span,
@@ -238,19 +236,15 @@ th, td, .roster-row { border-bottom-color: rgba(255, 71, 87, 0.18) !important; }
 /* --------------------------------------------------------------------------
    5. Fundos preenchidos -> vermelho escuro (texto branco)
    -------------------------------------------------------------------------- */
-.primary-btn, .attendance-cta, .profile-edit-main, .sf-module-action,
-.chat-compose button, .chat-compose button[type="submit"],
-.chat-tabs button.active, .chat-head-icon, .profile-avatar-edit,
-.calendar-day.selected, .chat-fab {
+.primary-btn, .attendance-cta, .profile-edit-main, .sf-module-action, .profile-avatar-edit,
+.calendar-day.selected{
   background: linear-gradient(145deg, #a8000e, #7d000a) !important; /* vermelho escuro: branco 7.86:1 / 11.19:1 */
   border-color: #ff2a3c !important;
   color: #ffffff !important;
 }
 .primary-btn:hover { background: linear-gradient(145deg, #ff5c6c, #ff2a3c) !important; } /* texto preto: >=5.48:1 nas duas pontas */
 .primary-btn { box-shadow: 0 5px 16px rgba(220, 2, 19, 0.3) !important; }
-.chat-fab {
-  box-shadow: 0 8px 30px rgba(220, 2, 19, 0.45), 0 0 0 7px rgba(220, 2, 19, 0.14) !important;
-}
+
 .attendance-cta, .profile-edit-main, .sf-module-action {
   box-shadow: 0 6px 18px rgba(220, 2, 19, 0.35) !important;
 }
@@ -424,39 +418,6 @@ th, td, .roster-row { border-bottom-color: rgba(255, 71, 87, 0.18) !important; }
 #createAccountForm { border-top-color: rgba(255, 71, 87, 0.25) !important; }
 
 /* --------------------------------------------------------------------------
-   8. Chat
-   -------------------------------------------------------------------------- */
-.chat-window {
-  background-color: rgba(16, 16, 16, 0.97) !important;
-  border-color: #6e1420 !important;
-  box-shadow: 0 25px 90px rgba(0, 0, 0, 0.7), 0 0 35px rgba(220, 2, 19, 0.14) !important;
-}
-.chat-head {
-  background: linear-gradient(110deg, #22060b, #121212) !important;
-  border-bottom-color: rgba(255, 71, 87, 0.25) !important;
-}
-.chat-head-actions button { border-color: #6e1420 !important; }
-.chat-tools button, .chat-compose button:first-child {
-  background-color: #1a1a1a !important;
-  border-color: #6e1420 !important;
-}
-.chat-avatar {
-  background: linear-gradient(140deg, #4a050c, #181818) !important;
-  border-color: #dc0213 !important;
-}
-.chat-message.mine p, .chat-message.mine .chat-bubble {
-  background-color: #3d040a !important;
-  border-color: #dc0213 !important;
-  color: #ffffff !important;
-}
-.chat-message-actions button, .chat-attachment, .chat-file-card { border-color: #6e1420 !important; }
-.chat-reply-preview { background-color: #1a1a1a !important; border-left-color: #dc0213 !important; }
-.chat-unread-action, .chat-leave button {
-  background-color: #2a0a0e !important;
-  border-color: #6e1420 !important;
-}
-
-/* --------------------------------------------------------------------------
    9. Configurações, calendário, perfil, módulos e nuvem — bordas/fundos
    -------------------------------------------------------------------------- */
 .settings-accordion > summary {
@@ -594,7 +555,7 @@ body { font-size: calc(15px * var(--user-font-scale, 1)) !important; }
 .panel h3, .settings-accordion .panel h3 { font-size: calc(19px * var(--user-font-scale, 1)) !important; }
 .eyebrow { font-size: calc(11px * var(--user-font-scale, 1)) !important; }
 .muted, #page-settings .panel p, .security-callout p, .feature-list small,
-.notice-card p, .chat-message p, .chat-bubble p {
+.notice-card p{
   font-size: calc(14px * var(--user-font-scale, 1)) !important; line-height: 1.55;
 }
 .form-hint, .login-role-help { font-size: calc(13px * var(--user-font-scale, 1)) !important; line-height: 1.5; }
@@ -629,8 +590,8 @@ input, select, textarea { font-size: max(16px, calc(15px * var(--user-font-scale
   min-width: 44px !important; min-height: 44px !important;
 }
 .presence-controls button { min-height: 44px !important; min-width: 44px !important; }
-.chat-compose button { min-width: 44px !important; min-height: 44px !important; }
-.chat-head-actions button, .calendar-month-toolbar button { min-width: 44px !important; min-height: 44px !important; }
+
+ .calendar-month-toolbar button { min-width: 44px !important; min-height: 44px !important; }
 th, td { font-size: calc(13px * var(--user-font-scale, 1)) !important; }
 .role-card b { font-size: calc(15px * var(--user-font-scale, 1)) !important; }
 .role-card small { font-size: calc(13px * var(--user-font-scale, 1)) !important; }
@@ -643,23 +604,6 @@ th, td { font-size: calc(13px * var(--user-font-scale, 1)) !important; }
   max-width: 100%; overflow: hidden; text-overflow: ellipsis;
 }
 
-/* --------------------------------------------------------------------------
-   13. Seleção de texto (exceção ao escopo de cor, a pedido): aplicativo
-   de verdade não seleciona a interface. Segurar o dedo na tela inicial
-   selecionava títulos/rótulos e abria lupa + menu nativo do Android
-   (Copiar / Selecionar tudo / Compartilhar / Traduzir). Aqui a interface
-   inteira fica não selecionável e sem callout de toque longo; seleção
-   normal só onde faz sentido copiar/editar:
-   - campos: input, textarea, select e [contenteditable] (não "false");
-   - corpo da mensagem do chat: .chat-bubble > p (sf-chat.js monta
-     article.chat-message > .chat-bubble > b + p; só o p é o texto da
-     mensagem — nome/hora, anexo e botões Editar/Excluir ficam fora);
-   - qualquer texto marcado com a classe utilitária .sf-texto-copiavel.
-   !important pelo mesmo motivo do restante do arquivo: <style> inline
-   depois do <link> no index.html e estilos injetados por JS em tempo
-   de execução não podem reabrir a seleção da interface. As exceções
-   também levam !important e vencem pela especificidade maior.
-   -------------------------------------------------------------------------- */
 *, *::before, *::after {
   -webkit-user-select: none !important;
   user-select: none !important;
@@ -668,8 +612,7 @@ th, td { font-size: calc(13px * var(--user-font-scale, 1)) !important; }
 input, textarea, select,
 [contenteditable]:not([contenteditable="false"]),
 [contenteditable]:not([contenteditable="false"]) *,
-.sf-texto-copiavel, .sf-texto-copiavel *,
-.chat-bubble > p {
+.sf-texto-copiavel, .sf-texto-copiavel *{
   -webkit-user-select: text !important;
   user-select: text !important;
   -webkit-touch-callout: default !important;
@@ -678,7 +621,7 @@ input, textarea, select,
    (mesma cor do ::selection global da seção 2, aqui explícita). */
 input::selection, textarea::selection,
 [contenteditable]:not([contenteditable="false"])::selection,
-.sf-texto-copiavel::selection, .chat-bubble > p::selection {
+.sf-texto-copiavel::selection{
   background: #dc0213 !important;
   color: #ffffff !important;
 }
@@ -743,21 +686,19 @@ table, .sf-module-table { min-width: 0 !important; width: 100%; }
 .sf-module-row small, .sf-module-note, .sf-module-instructions,
 .sf-court-instructions, .sf-gallery-video > a small, .sf-quick-prompts button,
 .sf-module-row button, .sf-module-chip, .sf-plan-session, .pill-tag,
-.sf-module-card small, .sf-performance-bar-row, .sf-exercise-copy p,
-.chat-tabs button, .presence-controls button, .dashboard-athlete-links .dashboard-shortcut-grid small {
+.sf-module-card small, .sf-performance-bar-row, .sf-exercise-copy p, .presence-controls button, .dashboard-athlete-links .dashboard-shortcut-grid small {
   font-size: calc(12.5px * var(--user-font-scale, 1)) !important;
 }
 .sf-module-row strong, .sf-module-card strong {
   font-size: calc(13.5px * var(--user-font-scale, 1)) !important;
 }
 /* Alvos de toque >= 44px. */
-.icon-btn, .close-btn, .sf-gallery-item button, #newDirectChat {
+.icon-btn, .close-btn, .sf-gallery-item button{
   min-width: 44px !important; min-height: 44px !important;
 }
-.chat-tabs button, .presence-controls button, .sf-module-row button,
+ .presence-controls button, .sf-module-row button,
 .sf-module-chip, .sf-quick-prompts button, .sf-score-actions button,
-.text-button, .calendar-month-toolbar button, .chat-head-actions button,
-.chat-compose button, .dashboard-shortcut-grid button {
+.text-button, .calendar-month-toolbar button, .dashboard-shortcut-grid button {
   min-height: 44px !important;
 }
 .sf-gallery-item button { width: 44px !important; height: 44px !important; }
@@ -785,22 +726,12 @@ input[type="range"]::-moz-range-thumb {
   background: #dc0213; border: 2px solid #ffffff; }
 .sf-invalid-field { border-color: #ff4757 !important;
   box-shadow: 0 0 0 2px rgba(220, 2, 19, 0.55) !important; }
-/* Chat: altura segue a área visível real (teclado aberto não esconde o campo). */
-@media (max-width: 600px) {
-  #page-chat .chat-window {
-    height: calc(var(--sf-vvh, 100dvh) - 150px) !important;
-    min-height: min(320px, calc(var(--sf-vvh, 100dvh) - 150px)) !important;
-  }
-}
-.chat-compose { padding-bottom: max(9px, env(safe-area-inset-bottom)); }
+
 /* Logo/símbolo sem sombra/filtro (franja não pode vir do CSS). */
 .sf-simbolo, .sf-logo-completa, .brand-mark img, .login-emblem img,
 .dashboard-hero-image, .mobile-brand img { filter: none !important; }
 .dashboard-hero-glow { display: none !important; }
 #page-dashboard .hero::after { content: none !important; }
 .calendar-day { min-height: 44px !important; }
-.chat-message-actions button {
-  min-height: 44px !important; padding: 8px 12px !important;
-  font-size: calc(12.5px * var(--user-font-scale, 1)) !important;
-}
+
 .sf-direct-item { min-height: 52px !important; }

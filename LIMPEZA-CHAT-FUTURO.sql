@@ -1,0 +1,113 @@
+-- Santa Força — LIMPEZA-CHAT-FUTURO.sql
+-- =====================================================================
+-- ⚠️  NÃO EXECUTAR AGORA. ⚠️
+-- Este arquivo é só um roteiro OPCIONAL para uma limpeza FUTURA, se um
+-- dia o dono do projeto decidir apagar de vez os dados do chat que foi
+-- removido do aplicativo/site. Nada aqui deve ser rodado nesta entrega:
+-- as tabelas do chat continuam existindo no Supabase, intactas, e este
+-- arquivo inteiro está COMENTADO de propósito (executar o arquivo como
+-- está não faz absolutamente nada).
+--
+-- Quando (e só quando) o dono autorizar a limpeza definitiva:
+--   1. Faça backup/exportação antes (conversas, mensagens e anexos não
+--      voltam depois do drop).
+--   2. Confirme que nenhum app/site publicado ainda lê essas tabelas.
+--   3. Descomente os blocos na ordem, revisando cada um, e execute no
+--      SQL Editor do Supabase.
+--
+-- Nomes reais lidos das migrações do repositório
+-- (MIGRACAO-CHAT-REAL.sql, MIGRACAO-CHECKUP-COMPLETO.sql e
+-- supabase_setup.sql):
+--   Tabelas:  public.conversations, public.conversation_members,
+--             public.messages
+--   Bucket:   sf-chat-media (privado, anexos das mensagens)
+--   Funções:  public.sf_chat_can_read(uuid),
+--             public.sf_chat_can_write(uuid),
+--             public.sf_chat_conv_from_path(text),
+--             public.sf_chat_contacts(),
+--             public.sf_chat_profiles(uuid[]),
+--             public.sf_ensure_group_conversation(),
+--             public.sf_ensure_direct_conversation(uuid),
+--             public.sf_is_conversation_member(uuid),
+--             public.sf_messages_server_clock_fn()
+--   Trigger:  sf_messages_server_clock (em public.messages)
+--   Realtime: public.messages na publicação supabase_realtime
+-- NÃO apagar public.is_sf_admin(): ela é usada pelo resto do app
+-- (avisos, treinos, atletas etc.), não só pelo chat.
+-- =====================================================================
+
+-- ---------------------------------------------------------------------
+-- 0. Conferência antes de apagar (somente leitura; descomentar à mão)
+-- ---------------------------------------------------------------------
+-- select count(*) as conversas from public.conversations;
+-- select count(*) as membros   from public.conversation_members;
+-- select count(*) as mensagens from public.messages;
+-- select count(*) as anexos    from storage.objects
+--  where bucket_id = 'sf-chat-media';
+
+-- ---------------------------------------------------------------------
+-- 1. Tirar as mensagens do Realtime
+-- ---------------------------------------------------------------------
+-- alter publication supabase_realtime drop table public.messages;
+
+-- ---------------------------------------------------------------------
+-- 2. Políticas de anexo do bucket sf-chat-media (storage.objects)
+--    Os arquivos do bucket devem ser apagados pela API/painel do
+--    Supabase Storage (apagar a linha em storage.objects por SQL não
+--    remove o arquivo físico). Só depois, sem objetos, o bucket pode
+--    ser excluído pelo painel.
+-- ---------------------------------------------------------------------
+-- drop policy if exists sf_chat_media_read   on storage.objects;
+-- drop policy if exists sf_chat_media_insert on storage.objects;
+-- drop policy if exists sf_chat_media_delete on storage.objects;
+-- -- depois de esvaziar o bucket pela API/painel:
+-- -- delete from storage.buckets where id = 'sf-chat-media';
+
+-- ---------------------------------------------------------------------
+-- 3. Políticas RLS das tabelas do chat
+--    (o drop table do passo 5 já levaria as políticas junto; listar
+--    aqui deixa a limpeza explícita e reversível por partes)
+-- ---------------------------------------------------------------------
+-- drop policy if exists sf_conversation_member_read on public.conversations;
+-- drop policy if exists sf_admin_conversation_manage on public.conversations;
+-- drop policy if exists sf_members_read_membership   on public.conversation_members;
+-- drop policy if exists sf_admin_manage_membership   on public.conversation_members;
+-- drop policy if exists sf_member_read_messages      on public.messages;
+-- drop policy if exists sf_member_send_messages      on public.messages;
+-- drop policy if exists sf_sender_update_message     on public.messages;
+-- drop policy if exists sf_sender_delete_message     on public.messages;
+
+-- ---------------------------------------------------------------------
+-- 4. Trigger e funções só do chat
+--    (NÃO incluir public.is_sf_admin(): é do app inteiro)
+-- ---------------------------------------------------------------------
+-- drop trigger if exists sf_messages_server_clock on public.messages;
+-- drop function if exists public.sf_messages_server_clock_fn();
+-- drop function if exists public.sf_ensure_direct_conversation(uuid);
+-- drop function if exists public.sf_ensure_group_conversation();
+-- drop function if exists public.sf_chat_contacts();
+-- drop function if exists public.sf_chat_profiles(uuid[]);
+-- drop function if exists public.sf_chat_can_read(uuid);
+-- drop function if exists public.sf_chat_can_write(uuid);
+-- drop function if exists public.sf_chat_conv_from_path(text);
+-- drop function if exists public.sf_is_conversation_member(uuid);
+
+-- ---------------------------------------------------------------------
+-- 5. Tabelas do chat (ordem: mensagens -> membros -> conversas;
+--    cascade só para dependências restantes dessas três tabelas)
+--    ⚠️ IRREVERSÍVEL sem backup: apaga todo o histórico de conversas.
+-- ---------------------------------------------------------------------
+-- drop table if exists public.messages cascade;
+-- drop table if exists public.conversation_members cascade;
+-- drop table if exists public.conversations cascade;
+
+-- ---------------------------------------------------------------------
+-- 6. (Opcional) Preferência antiga "Mensagens do chat" salva na conta
+-- ---------------------------------------------------------------------
+-- update public.profiles
+--    set preferences = preferences #- '{notifications,notifyChat}'
+--  where preferences #> '{notifications,notifyChat}' is not null;
+
+-- Fim do roteiro. Repetindo: NÃO executar agora — chat removido só do
+-- aplicativo/site; os dados no Supabase ficam guardados até o dono
+-- mandar limpar.

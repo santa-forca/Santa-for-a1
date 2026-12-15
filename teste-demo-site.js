@@ -7,7 +7,9 @@
  *  3. a demo não grava escrita local (preferências/perfil/notificação e
  *     formulários/ações dos módulos recusam sem tocar no localStorage);
  *  4. módulos na demo não mandam cadastrar nem prometem registro salvo;
- *  5. demo.html mostra a conversa direta com a administração (exemplo).
+ *  5. demo.html NÃO tem chat (sem página, navegação, abas nem exemplos
+ *     de conversa) e continua somente leitura, isolada e sem rede;
+ *     sw.js/workflow não carregam sf-chat.js e mantêm o QR de presença.
  * Rode com: node teste-demo-site.js
  */
 const fs = require('fs');
@@ -159,7 +161,7 @@ function seedRealDevice(world) {
   s.SF_CLOUD_TRAININGS = s.SF_APP_DATA.trainings;
   world.store.set('santa-forca-demo-v1', JSON.stringify({ athletes: [{ id: 'real-1', name: REAL_ATHLETE }] }));
   world.store.set('sf-prefs', JSON.stringify({ largeText: true }));
-  world.store.set('sf-notifications', JSON.stringify({ notifyChat: false }));
+  world.store.set('sf-notifications', JSON.stringify({ notifyAdmin: false }));
   world.store.set('sf-profile:real-uid', JSON.stringify({ nickname: 'real' }));
   s.sfEnterAuthenticatedApp = account => { s.SF_AUTH_USER = { ...account }; };
 }
@@ -327,15 +329,30 @@ for (const variant of [{ native: null, label: 'site sem Capacitor' }, { native: 
     /saveReminderReads=\(\)=>\{const k=reminderReadKey\(\);if\(k&&isRealUser\(\)\)write\(k,/.test(enh));
 }
 
-/* ---------- 5. demo.html: direta com administração + guarda nativa ---------- */
+/* ---------- 5. demo.html: SEM chat, somente leitura, guarda nativa ---------- */
 {
   const demo = read('demo.html');
-  ok('demo.html: promete e mostra grupo + conversa direta com administração',
-    /conversa individual com a administração/.test(demo) &&
-    demo.includes('id="chatGrupo"') && demo.includes('id="chatDirect"') &&
-    /Administração \(exemplo\)/.test(demo) &&
-    /conversa individual com a administração/.test(demo) &&
-    /só de leitura e nada é enviado/.test(demo));
+  ok('demo.html: nenhuma página/aba/painel de chat nem função showChat',
+    !/id="chat"/.test(demo) && !demo.includes('id="chatGrupo"') &&
+    !demo.includes('id="chatDirect"') && !demo.includes('id="tabGrupo"') &&
+    !demo.includes('id="tabDirect"') && !/showChat/.test(demo) &&
+    !/chat-tabs|chat-panel/.test(demo));
+  ok('demo.html: nenhum CSS/exemplo de mensagem (.msg) sobrou',
+    !/\.msg\b/.test(demo) && !/class="msg/.test(demo));
+  ok('demo.html: sem item Chat na navegação e sem promessa de conversa',
+    !/show\('chat'/.test(demo) && !/>Chat</.test(demo) &&
+    !/CHAT DE EXEMPLO|conversa individual|Grupo geral|conversa com a administração/i.test(demo) &&
+    !demo.includes('sf-chat.js'));
+  ok('demo.html: páginas restantes e navegação de 4 itens intactas',
+    ['inicio', 'novidades', 'avisos', 'calendario', 'perfil']
+      .every(id => demo.includes(`id="${id}"`)) &&
+    ((demo.match(/<nav[\s\S]*?<\/nav>/) || [''])[0].match(/<button/g) || []).length === 4 &&
+    />Início</.test(demo) && />Avisos</.test(demo) &&
+    />Calendário</.test(demo) && />Perfil</.test(demo));
+  ok('demo.html: somente leitura e sem rede (sem fetch/XHR/WebSocket/form)',
+    /somente leitura/.test(demo) &&
+    !/fetch\(|XMLHttpRequest|WebSocket|sendBeacon/.test(demo) &&
+    !/<form[\s>]/.test(demo));
   ok('demo.html: guarda nativa esconde a demonstração no aplicativo',
     demo.includes('sf-native-blocked') && /O aplicativo não tem demonstração/.test(demo) &&
     /isNativePlatform/.test(demo));
@@ -344,22 +361,43 @@ for (const variant of [{ native: null, label: 'site sem Capacitor' }, { native: 
     /tirar "demo\.html" da WWW_ALLOWLIST/.test(demo) &&
     /Manter\s*\n?\s*\*?\s*"sf-demo\.js"/.test(read('sf-demo.js')));
 
-  // showChat alterna grupo/direta de verdade
+  // show() continua alternando as páginas restantes de verdade
   const world = makeWorld();
-  const grupo = world.sandbox.document.getElementById('chatGrupo');
-  const direct = world.sandbox.document.getElementById('chatDirect');
-  direct.hidden = true;
-  const buttons = [new El('button'), new El('button')];
-  world.sandbox.document.querySelectorAll = sel => (sel === '.chat-tabs button' ? buttons : []);
-  const script = demo.match(/<script>\nfunction showChat[\s\S]*?<\/script>/)[0]
+  const pages = ['inicio', 'novidades', 'avisos', 'calendario', 'perfil'].map(id => {
+    const el = world.sandbox.document.getElementById(id); el.id = id; return el;
+  });
+  const buttons = [new El('button'), new El('button'), new El('button'), new El('button')];
+  world.sandbox.document.querySelectorAll = sel =>
+    sel === '.page' ? pages : (sel === 'nav button' ? buttons : []);
+  const script = demo.match(/<script>\nfunction show\([\s\S]*?<\/script>/)[0]
     .replace(/<\/?script>/g, '');
   vm.runInContext(script, world.sandbox);
-  world.sandbox.showChat('direct', buttons[1]);
-  ok('demo.html: aba Administração mostra a conversa direta e esconde o grupo',
-    direct.hidden === false && grupo.hidden === true && buttons[1].classList.contains('active'));
-  world.sandbox.showChat('grupo', buttons[0]);
-  ok('demo.html: aba Grupo volta para o grupo geral',
-    grupo.hidden === false && direct.hidden === true && buttons[0].classList.contains('active'));
+  world.sandbox.show('perfil', buttons[3]);
+  ok('demo.html: navegação mostra Perfil e marca só o botão dele',
+    pages[4].classList.contains('active') &&
+    pages.slice(0, 4).every(pg => !pg.classList.contains('active')) &&
+    buttons[3].classList.contains('active') &&
+    buttons.slice(0, 3).every(b => !b.classList.contains('active')));
+  world.sandbox.show('avisos', buttons[1]);
+  ok('demo.html: sininho/avisos apaga o contador ao abrir Avisos',
+    pages[2].classList.contains('active') &&
+    world.registry.get('bellBadge').style.display === 'none');
+
+  // Cache/allowlist: chat fora, QR de presença dentro e atualizado.
+  const sw = read('sw.js');
+  ok('sw.js: precache sem sf-chat.js, com sf-presenca-qr.js e cache v330',
+    !sw.includes('sf-chat.js') && sw.includes('"./sf-presenca-qr.js"') &&
+    sw.includes('santa-forca-shell-v330'));
+  const workflow = read('.github/workflows/android-apk.yml');
+  const allowlist = workflow.match(/WWW_ALLOWLIST: \|([\s\S]*?)\n\njobs:/)[1];
+  ok('workflow: allowlist sem sf-chat.js e com sf-presenca-qr.js',
+    !/^\s+sf-chat\.js\s*$/m.test(allowlist) &&
+    /^\s+sf-presenca-qr\.js\s*$/m.test(allowlist));
+  ok('workflow: sf-chat.js barrado como arquivo morto no www e no APK',
+    (workflow.match(/'sf-chat\.js'/g) || []).length >= 2);
+  ok('workflow: AndroidManifest gerado declara permissão de câmera (QR)',
+    workflow.includes('android.permission.CAMERA') &&
+    workflow.includes('android.hardware.camera'));
 }
 
 console.log(`\n${passed} verificações passaram.`);

@@ -113,7 +113,7 @@ function makeWorld(user) {
   selos.hidden = true;
   registry.set('sfDesafiosSelos', selos);
 
-  const navButtons = ['dashboard', 'chat', 'calendar', 'profile', 'settings']
+  const navButtons = ['dashboard', 'calendar', 'profile', 'settings']
     .map((p) => { const b = new El('button', registry); b.dataset.page = p; return b; });
   const modalities = new El('button', registry);
   modalities.dataset.sfPage = 'sports-hub';
@@ -352,10 +352,12 @@ async function main() {
   ok('index tem o espaço de selos no perfil', index.includes('id="sfDesafiosSelos"'));
   const bottom = index.slice(index.indexOf('id="bottomNav"'),
     index.indexOf('</nav>', index.indexOf('id="bottomNav"')));
-  ok('barra inferior intacta (Início/Chat/Modalidades/Calendário/Perfil/Ajustes)',
-    ['Início', 'Chat', 'Modalidades', 'Calendário', 'Perfil', 'Ajustes']
+  ok('barra inferior sem chat (Início/Modalidades/Calendário/Perfil/Ajustes)',
+    ['Início', 'Modalidades', 'Calendário', 'Perfil', 'Ajustes']
       .every((t) => bottom.includes(`<small>${t}</small>`))
-    && !bottom.includes('Novidades'));
+    && !bottom.includes('Chat') && !bottom.includes('Novidades')
+    && !index.includes('id="chatFab"') && !index.includes('id="page-chat"')
+    && !index.includes('src="./sf-chat.js"'));
 
   const sw = read('sw.js');
   ok('sw.js precacheia os 6 JS e subiu o cache',

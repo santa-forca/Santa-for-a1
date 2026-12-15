@@ -2,6 +2,9 @@
  *
  * O ADM aponta a câmera para o QR da carteirinha do atleta e a presença
  * é registrada no evento de HOJE (treino ou jogo) escolhido na tela.
+ * A câmera abre SEMPRE (mesmo sem treino/jogo hoje): sem evento de
+ * hoje a leitura só identifica o atleta (foto/nome) e avisa que a
+ * presença não foi registrada — nunca botão morto por falta de evento.
  *
  * Decodificação 100% no aparelho, sem serviço externo:
  *   1) BarcodeDetector do navegador/WebView, quando existe;
@@ -245,6 +248,7 @@
         })[0];
         if (doElenco) foto = doElenco.photoUrl || doElenco.foto || doElenco.photo || "";
       }
+      foto = fotoSegura(foto);
       var ja = !!data.ja_registrado;
       var reg = sessao.confirmar(opts.evento, opts.token, nome, ja, foto);
       return {
@@ -253,6 +257,67 @@
         mensagem: typeof data.mensagem === "string" ? data.mensagem.trim() : ""
       };
     });
+  }
+
+  /* Só foto de origem conhecida entra no <img> (data:image, http(s),
+   * blob ou caminho do próprio app) — mesmo critério da carteirinha. */
+  function fotoSegura(url) {
+    var value = String(url || "").trim();
+    if (!value) return "";
+    if (/^data:image\/(png|jpe?g|webp|gif);base64,/i.test(value)) return value;
+    if (/^(https?:\/\/|blob:|\.\/|\/)/i.test(value)) return value;
+    return "";
+  }
+
+  /* Identifica o atleta pelo token SEM registrar presença (leitura sem
+   * treino/jogo hoje, ou com evento ainda não escolhido). Consulta
+   * direta em athletes.qr_token: a RLS só deixa o ADM ler todas as
+   * fichas, e esta tela já é só do ADM. Nada é gravado aqui.
+   * Retorna {ok, nome, foto, atletaId, arquivado} ou {ok:false, mensagem}. */
+  async function identificarAtleta(opts) {
+    var client = opts && opts.client;
+    if (!client || typeof client.from !== "function") {
+      return { ok: false, mensagem: "A conexão com a conta não carregou, então não consegui identificar o atleta. Reabra o aplicativo e tente de novo." };
+    }
+    var resp;
+    try {
+      resp = await client.from("athletes").select("id,name,archived_at")
+        .eq("qr_token", opts.token).maybeSingle();
+    } catch (e) {
+      return { ok: false, mensagem: mensagemErroRegistro(e) };
+    }
+    if (resp && resp.error) {
+      var msgErro = String(resp.error.message || "");
+      if (/qr_token|column/i.test(msgErro) && String(resp.error.code || "") !== "42501") {
+        return { ok: false, mensagem: "A identificação por QR ainda não foi ativada no servidor. Nada foi registrado." };
+      }
+      return { ok: false, mensagem: mensagemErroRegistro(resp.error) };
+    }
+    var atleta = resp ? resp.data : null;
+    if (!atleta || !atleta.id) {
+      return { ok: false, naoEncontrado: true, mensagem: "QR não reconhecido. Confira se a carteirinha é do Santa Força e tente de novo. Nada foi registrado." };
+    }
+    var nome = typeof atleta.name === "string" && atleta.name.trim()
+      ? atleta.name.trim() : "Atleta";
+    var foto = "";
+    try {
+      var perfil = await client.from("profiles").select("photo_data,nickname")
+        .eq("athlete_id", atleta.id).maybeSingle();
+      if (perfil && !perfil.error && perfil.data) foto = fotoSegura(perfil.data.photo_data);
+    } catch (e) { /* sem foto: mostra iniciais, sem inventar */ }
+    if (!foto && typeof window !== "undefined" && window.SF_APP_DATA) {
+      var elenco = [].concat(
+        Array.isArray(window.SF_APP_DATA.athletes) ? window.SF_APP_DATA.athletes : [],
+        Array.isArray(window.SF_APP_DATA.archivedAthletes) ? window.SF_APP_DATA.archivedAthletes : []);
+      var doElenco = elenco.filter(function (a) {
+        return a && String(a.id) === String(atleta.id);
+      })[0];
+      if (doElenco) foto = fotoSegura(doElenco.photoUrl || doElenco.foto || doElenco.photo || "");
+    }
+    return {
+      ok: true, nome: nome, foto: foto, atletaId: atleta.id,
+      arquivado: !!atleta.archived_at
+    };
   }
 
   /* Sessão compartilhada entre montagens (sair e voltar à tela não
@@ -377,6 +442,8 @@
     var agendaConfirmada = false; // servidor respondeu sobre a agenda de hoje
     var agendaErro = false;
     var destruido = false;
+    var contaTrocada = false;
+    var abrindoCamera = false; // getUserMedia/play em andamento (anti duplo toque)
     var stream = null;
     var lendo = false;       // decodificando frames
     var registrando = false; // RPC em andamento
@@ -394,7 +461,8 @@
       '<div data-sfpq="resultado" aria-live="polite"></div>' +
       '<div class="sfpq-card"><h3>2. Ler a carteirinha</h3>' +
       '<p class="sfpq-muted">Aponte a câmera para o QR da carteirinha do atleta. A leitura acontece neste aparelho; só o registro da presença vai para o servidor.</p>' +
-      '<div class="sfpq-video-wrap"><video data-sfpq="video" autoplay playsinline muted></video>' +
+      '<p class="sfpq-muted" data-sfpq="aviso-sem-evento" hidden></p>' +
+      '<div class="sfpq-video-wrap"><video data-sfpq="video" autoplay playsinline webkit-playsinline muted></video>' +
       '<div class="sfpq-video-vazio" data-sfpq="video-vazio">Câmera desligada</div>' +
       '<div class="sfpq-moldura" data-sfpq="moldura" hidden></div></div>' +
       '<p class="sfpq-status" data-sfpq="status" role="status"></p>' +
@@ -422,15 +490,15 @@
       if (!box) return;
       if (!eventos.length) {
         box.innerHTML = agendaErro && !agendaConfirmada
-          ? "<p>Não consegui confirmar a agenda de hoje (falha de conexão). Confira a internet e abra esta tela de novo — sem evento confirmado, nenhuma presença é registrada.</p>"
-          : "<p>Não há treino nem jogo marcado para hoje. Cadastre o evento de hoje no calendário para poder registrar presença por QR.</p>";
+          ? "<p>Não consegui confirmar a agenda de hoje (falha de conexão). A câmera abre normalmente e identifica o atleta, mas sem evento confirmado nenhuma presença é registrada.</p>"
+          : "<p>Não há treino nem jogo marcado para hoje. A câmera abre normalmente e identifica o atleta pela carteirinha; a presença só é registrada quando houver treino ou jogo hoje.</p>";
       } else {
         box.innerHTML = '<div class="sfpq-eventos">' + eventos.map(function (ev, i) {
           var sel = eventoSel && eventoSel.tipo === ev.tipo && eventoSel.id === ev.id;
           return '<button type="button" class="sfpq-evento" data-sfpq-evento="' + i + '" aria-pressed="' + (sel ? "true" : "false") + '">' +
             "<span>" + esc(ev.rotulo) + "</span>" + (ev.meta ? "<small>" + esc(ev.meta) + "</small>" : "") + "</button>";
         }).join("") + "</div>" +
-          (eventoSel ? "" : '<p class="sfpq-muted">Escolha o evento para liberar a leitura.</p>');
+          (eventoSel ? "" : '<p class="sfpq-muted">Escolha o evento para registrar a presença. A câmera já pode ser aberta para identificar o atleta.</p>');
         box.querySelectorAll("[data-sfpq-evento]").forEach(function (btn) {
           btn.addEventListener("click", function () {
             eventoSel = eventos[Number(btn.getAttribute("data-sfpq-evento"))] || null;
@@ -483,15 +551,38 @@
 
     function atualizarBotoes() {
       var btnCamera = $("btn-camera"), btnManual = $("btn-registrar-manual");
-      var semEvento = !eventoSel;
+      var btnDigitar = $("btn-manual");
+      /* A câmera abre SEMPRE: falta de evento hoje nunca desabilita o
+       * botão (só muda o que a leitura faz — identifica sem registrar).
+       * Desabilitado só enquanto a câmera está ligando (anti duplo
+       * toque, que vazava um segundo stream) ou se a conta trocou. */
       if (btnCamera) {
-        btnCamera.disabled = semEvento || registrando;
-        btnCamera.textContent = stream ? "Parar câmera" : (cameraErro ? "Tentar de novo" : "Abrir câmera");
+        btnCamera.disabled = contaTrocada || abrindoCamera;
+        btnCamera.textContent = abrindoCamera ? "Ligando câmera…"
+          : stream ? "Parar câmera" : (cameraErro ? "Tentar de novo" : "Abrir câmera");
       }
-      if (btnManual) btnManual.disabled = semEvento || registrando;
+      if (btnDigitar) btnDigitar.disabled = contaTrocada;
+      if (btnManual) {
+        btnManual.disabled = contaTrocada || registrando;
+        btnManual.textContent = eventoSel ? "Registrar presença" : "Identificar atleta";
+      }
       var moldura = $("moldura"), vazio = $("video-vazio");
       if (moldura) moldura.hidden = !stream;
-      if (vazio) vazio.hidden = !!stream;
+      if (vazio) {
+        vazio.hidden = !!stream;
+        if (!stream && !abrindoCamera) vazio.textContent = "Câmera desligada";
+      }
+      var aviso = $("aviso-sem-evento");
+      if (aviso) {
+        aviso.hidden = !!eventoSel;
+        if (!eventoSel) {
+          aviso.textContent = eventos.length
+            ? "Escolha o evento de hoje acima para registrar a presença. Sem escolher, a leitura só identifica o atleta."
+            : agendaErro && !agendaConfirmada
+              ? "Não consegui confirmar a agenda de hoje: a leitura identifica o atleta, mas a presença só registra com treino ou jogo hoje confirmado."
+              : "Sem treino nem jogo hoje: a leitura identifica o atleta, mas a presença só é registrada quando houver treino ou jogo hoje.";
+        }
+      }
     }
 
     /* Confirma a agenda de hoje no servidor (o estado local pode estar
@@ -515,8 +606,8 @@
         eventos = doServidor;
         if (eventoSel && !eventos.some(function (e) { return e.tipo === eventoSel.tipo && e.id === eventoSel.id; })) {
           eventoSel = null;
-          if (stream) pararCamera();
-          mostrarResultado("erro", "Evento indisponível", "O evento escolhido não está mais na agenda de hoje. Escolha outro evento para continuar.");
+          /* A câmera NÃO desliga: sem evento ela só identifica. */
+          mostrarResultado("erro", "Evento indisponível", "O evento escolhido não está mais na agenda de hoje. A câmera continua aberta para identificar o atleta; a presença só registra com treino ou jogo hoje.");
         }
         if (!eventoSel && eventos.length === 1) eventoSel = eventos[0];
       } catch (e) {
@@ -525,15 +616,14 @@
       renderEventos();
     }
 
+    /* Leitura da carteirinha (câmera ou código digitado): com evento de
+     * hoje selecionado registra a presença; sem evento, só identifica
+     * o atleta e avisa honestamente que nada foi registrado. */
     async function registrar(token) {
-      if (!eventoSel) {
-        mostrarResultado("erro", "Escolha o evento de hoje", "Selecione o treino ou jogo de hoje antes de ler a carteirinha.");
-        return;
-      }
       if (registrando) return;
       registrando = true;
       pausarLeitura();
-      status("Registrando presença…");
+      status(eventoSel ? "Registrando presença…" : "Identificando atleta…");
       atualizarBotoes();
       var evento = eventoSel;
       try {
@@ -544,6 +634,27 @@
         if (String((user() || {}).id || "") !== userId || !isAdmin()) {
           pararCamera();
           mostrarResultado("erro", "Conta alterada", "A conta mudou durante a leitura e nada foi registrado. Abra esta tela com a conta de administração.");
+          return;
+        }
+        if (!evento) {
+          var ident = await identificarAtleta({ client: client, token: token });
+          if (destruido) return;
+          if (ident.ok) {
+            tokenSuprimido = token;
+            mostrarResultado("ja", ident.nome,
+              (ident.arquivado ? "Atleta arquivado. " : "") +
+              (eventos.length
+                ? "Carteirinha lida. Escolha o evento de hoje acima para registrar a presença — nada foi registrado ainda."
+                : agendaErro && !agendaConfirmada
+                  ? "Carteirinha lida, mas não consegui confirmar a agenda de hoje, então a presença não foi registrada."
+                  : "Não há treino nem jogo hoje, então a presença não foi registrada. Quando houver evento hoje, leia a carteirinha de novo para registrar."),
+              ident.foto, ident.nome);
+            toast("Carteirinha de " + ident.nome + " lida — presença não registrada.");
+            status(stream ? "Aponte para a próxima carteirinha — a leitura continua sozinha." : "");
+          } else {
+            mostrarResultado("erro", "Carteirinha não identificada", ident.mensagem);
+            status(stream ? "Confira o código e aponte de novo — a leitura continua sozinha." : "");
+          }
           return;
         }
         var r = await registrarPresenca({ client: client, token: token, evento: evento, sessao: sessao });
@@ -611,14 +722,21 @@
     }
 
     async function abrirCamera() {
-      if (contaTrocada) return;
-      if (!eventoSel) { mostrarResultado("erro", "Escolha o evento de hoje", "Selecione o treino ou jogo de hoje antes de abrir a câmera."); return; }
+      /* Sem evento hoje a câmera abre do mesmo jeito (só identifica).
+       * Duplo toque enquanto liga não abre um segundo stream. */
+      if (contaTrocada || destruido || abrindoCamera || stream) return;
       if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
-        status("Este aparelho/navegador não permite abrir a câmera dentro do aplicativo. Digite o código da carteirinha abaixo.");
+        cameraErro = true;
+        var semCamera = "Este aparelho/navegador não permite abrir a câmera dentro do aplicativo. Digite o código da carteirinha abaixo.";
+        status(semCamera);
+        mostrarResultado("erro", "Câmera não abriu", semCamera);
         mostrarManual(true);
+        atualizarBotoes();
         return;
       }
       cameraErro = false;
+      abrindoCamera = true;
+      atualizarBotoes();
       var vazioLigando = $("video-vazio");
       if (vazioLigando) { vazioLigando.textContent = "Ligando a câmera…"; vazioLigando.hidden = false; }
       status("Ligando a câmera…");
@@ -628,23 +746,30 @@
         { video: true, audio: false }
       ];
       var ultimoErro = null;
+      var novoStream = null;
       for (var i = 0; i < tentativas.length; i++) {
         try {
-          stream = await navigator.mediaDevices.getUserMedia(tentativas[i]);
+          novoStream = await navigator.mediaDevices.getUserMedia(tentativas[i]);
           ultimoErro = null;
           break;
         } catch (e) {
           ultimoErro = e;
-          /* Permissão negada não se resolve tentando de novo. */
-          if (e && (e.name === "NotAllowedError" || e.name === "SecurityError" || e.name === "NotReadableError")) break;
+          /* Permissão negada não se resolve com outra constraint.
+           * Overconstrained/NotFound/NotReadable/Abort tentam a
+           * próxima (traseira ideal -> traseira -> qualquer câmera). */
+          if (e && (e.name === "NotAllowedError" || e.name === "SecurityError")) break;
         }
       }
-      if (destruido) { pararCamera(); return; }
+      stream = novoStream;
+      if (destruido || contaTrocada) { abrindoCamera = false; pararCamera(); return; }
       if (!stream) {
+        abrindoCamera = false;
         cameraErro = true;
         var vazioErro = $("video-vazio");
         if (vazioErro) { vazioErro.textContent = "Câmera desligada"; vazioErro.hidden = false; }
-        status(mensagemErroCamera(ultimoErro));
+        var msgErro = mensagemErroCamera(ultimoErro);
+        status(msgErro);
+        mostrarResultado("erro", "Câmera não abriu", msgErro);
         mostrarManual(true);
         atualizarBotoes();
         return;
@@ -652,9 +777,18 @@
       video.muted = true;
       video.playsInline = true;
       video.autoplay = true;
+      if (typeof video.setAttribute === "function") {
+        video.setAttribute("muted", "");
+        video.setAttribute("playsinline", "");
+        video.setAttribute("webkit-playsinline", "");
+        video.setAttribute("autoplay", "");
+      }
       video.srcObject = stream;
+      /* play() confirmado: só considera a câmera aberta com o vídeo
+       * tocando e com frame (readyState >= 2). WebView lento pode
+       * demorar alguns segundos para o primeiro frame. */
       var tocando = false;
-      for (var tentativaPlay = 0; tentativaPlay < 3 && !tocando; tentativaPlay++) {
+      for (var tentativaPlay = 0; tentativaPlay < 12 && !tocando; tentativaPlay++) {
         try { await video.play(); } catch (e) { /* tenta de novo abaixo */ }
         tocando = !video.paused && video.readyState >= 2;
         if (!tocando) {
@@ -662,19 +796,29 @@
           tocando = !video.paused && video.readyState >= 2;
         }
       }
-      if (destruido) { pararCamera(); return; }
+      abrindoCamera = false;
+      if (destruido || contaTrocada) { pararCamera(); return; }
       if (!tocando) {
         pararCamera();
         cameraErro = true;
-        status("A câmera abriu, mas a imagem não começou neste aparelho. Toque em “Tentar de novo” ou digite o código da carteirinha abaixo.");
+        var msgPlay = "A câmera abriu, mas a imagem não começou neste aparelho. Toque em “Tentar de novo” ou digite o código da carteirinha abaixo.";
+        status(msgPlay);
+        mostrarResultado("erro", "Câmera não abriu", msgPlay);
         mostrarManual(true);
         atualizarBotoes();
         return;
       }
       cameraErro = false;
+      var streamAberto = stream;
       stream.getTracks().forEach(function (track) {
         track.addEventListener("ended", function () {
-          if (!destruido) { pararCamera(); status("A câmera foi encerrada pelo aparelho. Abra de novo para continuar."); }
+          /* Track de um stream antigo não derruba o stream atual. */
+          if (!destruido && stream === streamAberto) {
+            pararCamera();
+            cameraErro = true;
+            status("A câmera foi encerrada pelo aparelho. Toque em “Tentar de novo” para continuar.");
+            atualizarBotoes();
+          }
         });
       });
       atualizarLanterna();
@@ -695,7 +839,9 @@
     function iniciarLeitura() {
       if (!stream || destruido) return;
       lendo = true;
-      status("Procurando o QR da carteirinha…");
+      status(eventoSel
+        ? "Procurando o QR da carteirinha…"
+        : "Câmera aberta. Aponte para o QR da carteirinha — sem evento hoje, a leitura só identifica o atleta.");
       agendarLeitura(60);
       atualizarBotoes();
     }
@@ -712,6 +858,8 @@
         stream = null;
       }
       if (video) { try { video.pause(); } catch (e) { /* ok */ } video.srcObject = null; }
+      var vazio = $("video-vazio");
+      if (vazio) { vazio.textContent = "Câmera desligada"; vazio.hidden = false; }
       var btn = $("btn-lanterna");
       if (btn) btn.hidden = true;
       atualizarBotoes();
@@ -783,8 +931,17 @@
     }
 
     $("btn-camera").addEventListener("click", function () {
-      if (!stream) abrirCamera();
-      else { pararCamera(); status("Câmera desligada."); }
+      if (!stream) {
+        abrirCamera().catch(function () {
+          /* Nunca deixar o botão preso em "Ligando câmera…". */
+          abrindoCamera = false;
+          cameraErro = true;
+          pararCamera();
+          status("Não foi possível abrir a câmera neste aparelho. Toque em “Tentar de novo” ou digite o código da carteirinha abaixo.");
+          mostrarManual(true);
+          atualizarBotoes();
+        });
+      } else { pararCamera(); status("Câmera desligada."); }
     });
     $("btn-manual").addEventListener("click", function () { mostrarManual(); });
     $("btn-lanterna").addEventListener("click", async function () {
@@ -813,7 +970,6 @@
     /* ---------- Ciclo de vida: parar câmera ao sair/fechar/trocar conta ---------- */
     function aoSair() { pararCamera(); }
     function aoVisibilidade() { if (document.hidden) pararCamera(); }
-    var contaTrocada = false;
     function aoTrocarConta() {
       if (contaTrocada) return;
       if (String((user() || {}).id || "") !== userId) {
@@ -832,11 +988,26 @@
     function aoAtualizarAgenda() {
       if (destruido) return;
       var doEstado = eventosDeHoje(typeof window !== "undefined" ? window.SF_APP_DATA : null, hoje);
-      if (doEstado.length && !agendaConfirmada) {
+      if (!doEstado.length) return;
+      if (!agendaConfirmada) {
         eventos = doEstado;
-        if (!eventoSel && eventos.length === 1) eventoSel = eventos[0];
-        renderEventos();
+      } else {
+        /* Agenda já confirmada vazia e um evento de hoje apareceu no
+         * estado (criado agora, sincronizado): entra na lista sem
+         * apagar o que o servidor já confirmou. */
+        var mudou = false;
+        doEstado.forEach(function (ev) {
+          if (!eventos.some(function (e) { return e.tipo === ev.tipo && e.id === ev.id; })) {
+            eventos.push(ev); mudou = true;
+          }
+        });
+        if (!mudou) return;
+        eventos.sort(function (a, b) {
+          return a.hora.localeCompare(b.hora) || a.rotulo.localeCompare(b.rotulo);
+        });
       }
+      if (!eventoSel && eventos.length === 1) eventoSel = eventos[0];
+      renderEventos();
     }
     document.addEventListener("visibilitychange", aoVisibilidade);
     window.addEventListener("pagehide", aoSair);
@@ -846,22 +1017,29 @@
     window.addEventListener("sf:games-updated", aoAtualizarAgenda);
     window.addEventListener("sf:cloud-loaded", aoAtualizarAgenda);
 
-    /* O contrato de montar não tem "desmontar": vigia a saída da tela
-     * (elemento removido do documento) e a troca de conta. */
-    var vigia = setInterval(function () {
-      if (!el.isConnected) {
-        destruido = true;
-        pararCamera();
-        clearInterval(vigia);
-        document.removeEventListener("visibilitychange", aoVisibilidade);
-        window.removeEventListener("pagehide", aoSair);
-        window.removeEventListener("sf:signed-out", aoTrocarConta);
-        window.removeEventListener("sf:authenticated", aoTrocarConta);
-        window.removeEventListener("sf:trainings-updated", aoAtualizarAgenda);
-        window.removeEventListener("sf:games-updated", aoAtualizarAgenda);
-        window.removeEventListener("sf:cloud-loaded", aoAtualizarAgenda);
-        return;
-      }
+    /* Desmontagem de verdade: o host (sf-novidades) chama o cleanup
+     * devolvido por montar() ao sair da tela/trocar de conta. Sem ele
+     * o stream continuava vivo com a tela fechada (o contêiner segue
+     * no documento, só o innerHTML é limpo) e a remontagem brigava
+     * com a câmera ainda ocupada. */
+    var vigia = null;
+    function destruir() {
+      if (destruido) return;
+      destruido = true;
+      pararCamera();
+      if (vigia) { clearInterval(vigia); vigia = null; }
+      document.removeEventListener("visibilitychange", aoVisibilidade);
+      window.removeEventListener("pagehide", aoSair);
+      window.removeEventListener("sf:signed-out", aoTrocarConta);
+      window.removeEventListener("sf:authenticated", aoTrocarConta);
+      window.removeEventListener("sf:trainings-updated", aoAtualizarAgenda);
+      window.removeEventListener("sf:games-updated", aoAtualizarAgenda);
+      window.removeEventListener("sf:cloud-loaded", aoAtualizarAgenda);
+    }
+    /* Rede de segurança para quem limpar o innerHTML sem chamar o
+     * cleanup: o <video> some do documento e a câmera para. */
+    vigia = setInterval(function () {
+      if (!el.isConnected || (video && !video.isConnected)) { destruir(); return; }
       aoTrocarConta();
     }, 600);
     if (vigia && typeof vigia.unref === "function") vigia.unref();
@@ -870,6 +1048,7 @@
     renderLista();
     atualizarBotoes();
     confirmarAgenda();
+    return destruir;
   }
 
   var novidade = {
@@ -899,6 +1078,8 @@
       hojeLocalISO: hojeLocalISO,
       criarSessao: criarSessao,
       registrarPresenca: registrarPresenca,
+      identificarAtleta: identificarAtleta,
+      fotoSegura: fotoSegura,
       mensagemErroRegistro: mensagemErroRegistro,
       ehUuid: ehUuid
     };

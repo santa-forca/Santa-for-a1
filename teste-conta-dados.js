@@ -14,9 +14,9 @@ const avisos = fs.readFileSync(__dirname + '/sf-avisos-ui.js', 'utf8');
 ok('estado inicial vazio (sem chave global de conta anterior)',
   /const state = \{athletes:\[\]/.test(index) && !/const state = loadState\(\)/.test(index));
 ok('cache local escopado por UID', /sfStateKey\(\)/.test(index) && /DB_KEY\+":"/.test(index));
-ok('backup schema 2 com dono e fila/chat/sininho',
+ok('backup schema 2 com dono e fila/sininho (sem chat)',
   /schemaVersion:2/.test(index) && /ownerUid:uid/.test(index) &&
-  /sf-modules-pending-v1/.test(index) && /sf-chat-drafts:v1/.test(index) &&
+  /sf-modules-pending-v1/.test(index) && !/sf-chat-drafts/.test(index) &&
   /sf-avisos-ui:v1/.test(index) && /"sf-profile"/.test(index));
 ok('backup não exporta URL assinada', /photoUrl/.test(index) && /sfBackupSanitize/.test(index));
 ok('restaurar limpa tela e recarrega da nuvem',

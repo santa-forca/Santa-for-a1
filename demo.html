@@ -52,26 +52,18 @@ h1{margin:12px 0 6px;font-size:28px}.muted{color:#d9d9d9;line-height:1.55}
 nav{position:fixed;left:0;right:0;bottom:0;background:rgba(0,0,0,.97);border-top:1px solid #41191c;display:flex;justify-content:space-around;padding:8px 4px calc(8px + env(safe-area-inset-bottom))}
 nav button{background:none;border:0;color:#d9d9d9;font-size:12px;min-height:52px;min-width:52px;display:flex;flex-direction:column;align-items:center;gap:3px;cursor:pointer;padding:6px 8px;border-radius:10px}
 nav button span{font-size:20px}nav button.active{color:#ffffff;background:#41070c}
-.msg{max-width:82%;padding:11px 14px;border-radius:16px;margin:9px 0;line-height:1.45}
-.msg.them{background:#181818;border:1px solid #41191c}.msg.me{background:#e10012;color:#ffffff;margin-left:auto}
-.msg small{display:block;opacity:.75;font-size:11px;margin-bottom:3px}
 .cta{display:block;text-align:center;background:#e10012;color:#ffffff;text-decoration:none;font-weight:800;border-radius:14px;padding:16px;margin:22px 0 8px}
 .note{background:#101010;border:1px dashed #93000c;border-radius:14px;padding:14px;color:#d9d9d9;line-height:1.55;font-size:14px}
-.chat-tabs{display:flex;gap:8px;margin:14px 0}
-.chat-tabs button{flex:1;background:#101010;border:1px solid #93000c;color:#d9d9d9;border-radius:12px;padding:12px 8px;font-weight:700;font-size:13px;cursor:pointer}
-.chat-tabs button.active{background:#e10012;border-color:#e10012;color:#ffffff}
-.chat-panel[hidden]{display:none}
 .blocked{display:none}
 html.sf-native-blocked main,html.sf-native-blocked nav,html.sf-native-blocked .bell{display:none}
 html.sf-native-blocked .blocked{display:block;max-width:560px;margin:0 auto;padding:28px 16px}
 /* Interface não selecionável (igual ao aplicativo): segurar o dedo não
    seleciona títulos/rótulos nem abre lupa/menu nativo. Seleção normal só
-   em campos, no texto da mensagem de exemplo (.msg, sem o autor) e no que
+   em campos e no que
    levar a classe utilitária .sf-texto-copiavel. Esta página não carrega
    sf-theme-azul.css, por isso a regra mora aqui também. */
 *,*::before,*::after{-webkit-user-select:none!important;user-select:none!important;-webkit-touch-callout:none!important}
-input,textarea,select,[contenteditable]:not([contenteditable="false"]),[contenteditable]:not([contenteditable="false"]) *,.sf-texto-copiavel,.sf-texto-copiavel *,.msg{-webkit-user-select:text!important;user-select:text!important;-webkit-touch-callout:default!important}
-.msg small{-webkit-user-select:none!important;user-select:none!important;-webkit-touch-callout:none!important}
+input,textarea,select,[contenteditable]:not([contenteditable="false"]),[contenteditable]:not([contenteditable="false"]) *,.sf-texto-copiavel,.sf-texto-copiavel *{-webkit-user-select:text!important;user-select:text!important;-webkit-touch-callout:default!important}
 ::selection{background:#e10012;color:#ffffff}
 </style>
 </head>
@@ -135,27 +127,6 @@ input,textarea,select,[contenteditable]:not([contenteditable="false"]),[contente
   <div class="note">No dia do treino ou do jogo, o aplicativo te lembra automaticamente na tela inicial. No dia seguinte, o aviso some sozinho.</div>
  </section>
 
- <section class="page" id="chat">
-  <span class="demo-tag">DEMONSTRAÇÃO · CHAT DE EXEMPLO</span>
-  <h1>Chat</h1>
-  <p class="muted">Grupo geral da equipe e conversa individual com a administração, com fotos e arquivos.</p>
-  <div class="note" style="margin-bottom:14px">Chat de exemplo, somente leitura: as mensagens abaixo são fictícias e nada é enviado. No aplicativo de verdade, com sua conta de atleta, você conversa com o time no grupo geral e direto com a administração.</div>
-  <div class="chat-tabs" role="tablist" aria-label="Conversas de exemplo">
-   <button type="button" class="active" id="tabGrupo" role="tab" aria-selected="true" onclick="showChat('grupo',this)">Grupo geral (exemplo)</button>
-   <button type="button" id="tabDirect" role="tab" aria-selected="false" onclick="showChat('direct',this)">Administração (exemplo)</button>
-  </div>
-  <div class="chat-panel" id="chatGrupo">
-   <div class="msg them"><small>Comissão (exemplo)</small>Boa tarde, equipe! Treino hoje às 19h, não atrasem.</div>
-   <div class="msg them"><small>Atleta (exemplo)</small>Presença confirmada!</div>
-   <div class="msg me"><small>Você (exemplo)</small>Chego um pouco antes pra ajudar a montar a quadra.</div>
-   <div class="msg them"><small>Comissão (exemplo)</small>Perfeito. Em 4 dias tem jogo, conto com todos.</div>
-  </div>
-  <div class="chat-panel" id="chatDirect" hidden>
-   <div class="msg them"><small>Administração (exemplo)</small>Olá! Esta é a conversa individual com a administração. Pode falar direto com a comissão por aqui.</div>
-   <div class="msg me"><small>Você (exemplo)</small>Olá! Preciso avisar que vou chegar um pouco atrasado no treino de hoje.</div>
-   <div class="msg them"><small>Administração (exemplo)</small>Sem problema, obrigado por avisar. Na demonstração esta conversa é só de leitura e nada é enviado; com sua conta de atleta, você conversa de verdade com a administração.</div>
-  </div>
- </section>
 
  <section class="page" id="perfil">
   <span class="demo-tag">SEU PERFIL</span>
@@ -180,19 +151,9 @@ input,textarea,select,[contenteditable]:not([contenteditable="false"]),[contente
  <button class="active" aria-current="page" onclick="show('inicio',this)"><span aria-hidden="true">⌂</span>Início</button>
  <button onclick="show('avisos',this)"><span aria-hidden="true">♧</span>Avisos</button>
  <button onclick="show('calendario',this)"><span aria-hidden="true">▦</span>Calendário</button>
- <button onclick="show('chat',this)"><span aria-hidden="true">✦</span>Chat</button>
  <button onclick="show('perfil',this)"><span aria-hidden="true">♙</span>Perfil</button>
 </nav>
 <script>
-function showChat(kind,btn){
- document.getElementById('chatGrupo').hidden=kind!=='grupo';
- document.getElementById('chatDirect').hidden=kind!=='direct';
- document.querySelectorAll('.chat-tabs button').forEach(b=>{
-  const active=b===btn;
-  b.classList.toggle('active',active);
-  b.setAttribute('aria-selected',active?'true':'false');
- });
-}
 function show(id,btn){
  document.querySelectorAll('.page').forEach(p=>p.classList.toggle('active',p.id===id));
  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b===btn));
@@ -203,7 +164,7 @@ function show(id,btn){
 ['contextmenu','selectstart'].forEach(function(tipo){
  document.addEventListener(tipo,function(e){
   var t=e.target;
-  var liberado=t&&(t.closest&&t.closest('.msg,input,textarea'));
+  var liberado=t&&(t.closest&&t.closest('input,textarea'));
   if(!liberado)e.preventDefault();
  },true);
 });

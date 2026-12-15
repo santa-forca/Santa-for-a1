@@ -379,5 +379,338 @@ function renderizarPerspectiva(matriz) {
     assert.strictEqual(sessao.tamanho(), 0);
   });
 
+  /* ===== UI: stream simulado + QR real da carteirinha =====
+   * DOM mínimo para montar a tela de verdade: o <video> recebe o
+   * stream simulado, o canvas entrega o frame com o QR real
+   * (MATRIZ_1) e quem decodifica é o jsQR embutido no módulo. */
+  const frameQR = renderizar(MATRIZ_1);
+  const dormir = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  async function esperar(cond, rotulo, timeout = 5000) {
+    const inicio = Date.now();
+    while (!cond()) {
+      if (Date.now() - inicio > timeout) throw new Error("tempo esgotado esperando: " + rotulo);
+      await dormir(20);
+    }
+  }
+
+  function criarElementoFake(tag) {
+    const el = {
+      tagName: String(tag).toUpperCase(),
+      _filhos: [], _ouvintes: {}, _attrs: {},
+      hidden: false, disabled: false, textContent: "", value: "",
+      isConnected: true, style: {},
+      classList: { _c: new Set(), add(c) { this._c.add(c); }, contains(c) { return this._c.has(c); } },
+      setAttribute(nome, valor) { this._attrs[nome] = String(valor); },
+      getAttribute(nome) { return nome in this._attrs ? this._attrs[nome] : null; },
+      addEventListener(tipo, fn) { (this._ouvintes[tipo] = this._ouvintes[tipo] || []).push(fn); },
+      removeEventListener(tipo, fn) {
+        if (this._ouvintes[tipo]) this._ouvintes[tipo] = this._ouvintes[tipo].filter((f) => f !== fn);
+      },
+      click() {
+        if (this.disabled) return; // botão desabilitado não clica, como no navegador
+        (this._ouvintes.click || []).forEach((fn) => fn({ preventDefault() {} }));
+      },
+      focus() {},
+      appendChild() {},
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const m = /\[data-sfpq(-evento)?="([^"]+)"\]/.exec(sel);
+        const soEvento = sel.includes("data-sfpq-evento") && !m;
+        const achados = [];
+        const visitar = (node) => {
+          (node._filhos || []).forEach((f) => {
+            if (soEvento ? f._attrs["data-sfpq-evento"] !== undefined
+              : m && f._attrs["data-sfpq" + (m[1] || "")] === m[2]) achados.push(f);
+            visitar(f);
+          });
+        };
+        visitar(this);
+        return achados;
+      }
+    };
+    let html = "";
+    Object.defineProperty(el, "innerHTML", {
+      get() { return html; },
+      set(novo) {
+        this._filhos.forEach((f) => { f.isConnected = false; });
+        html = String(novo || "");
+        this._filhos = [];
+        const re = /<([a-z]+)\b([^>]*)>/gi;
+        let mm;
+        while ((mm = re.exec(html))) {
+          const attrs = mm[2];
+          const sfpq = /data-sfpq="([^"]+)"/.exec(attrs);
+          const sfpqEvento = /data-sfpq-evento="([^"]+)"/.exec(attrs);
+          if (!sfpq && !sfpqEvento) continue;
+          const filho = criarElementoFake(mm[1]);
+          if (sfpq) filho._attrs["data-sfpq"] = sfpq[1];
+          if (sfpqEvento) filho._attrs["data-sfpq-evento"] = sfpqEvento[1];
+          filho.hidden = /\bhidden\b/.test(attrs);
+          filho.disabled = /\bdisabled\b/.test(attrs);
+          if (mm[1] === "video") {
+            filho.paused = true; filho.readyState = 0;
+            filho.videoWidth = 0; filho.videoHeight = 0;
+            filho.srcObject = null; filho.playChamadas = 0;
+            filho.play = async function () {
+              this.playChamadas++;
+              this.paused = false; this.readyState = 4;
+              this.videoWidth = frameQR.largura; this.videoHeight = frameQR.altura;
+            };
+            filho.pause = function () { this.paused = true; };
+          }
+          this._filhos.push(filho);
+        }
+      }
+    });
+    return el;
+  }
+
+  const canvasFake = {
+    width: 0, height: 0,
+    getContext() {
+      return {
+        drawImage() {},
+        getImageData() { return { data: frameQR.data, width: frameQR.largura, height: frameQR.altura }; }
+      };
+    }
+  };
+  global.document = {
+    hidden: false,
+    head: { appendChild() {} },
+    getElementById: () => ({}), // CSS já injetado: não precisa de <style>
+    createElement: (tag) => (tag === "canvas" ? canvasFake : criarElementoFake(tag)),
+    addEventListener() {}, removeEventListener() {}
+  };
+  global.window.addEventListener = function () {};
+  global.window.removeEventListener = function () {};
+
+  let implGetUserMedia = async () => { throw new Error("sem câmera simulada"); };
+  Object.defineProperty(global, "navigator", {
+    configurable: true,
+    value: {
+      onLine: true,
+      vibrate() {},
+      mediaDevices: { getUserMedia: (c) => implGetUserMedia(c) }
+    }
+  });
+
+  function criarStreamFake() {
+    const track = {
+      paradas: 0,
+      stop() { this.paradas++; },
+      addEventListener() {},
+      getCapabilities: () => ({})
+    };
+    return { track, getTracks: () => [track], getVideoTracks: () => [track] };
+  }
+
+  function criarClientFake(opcoes = {}) {
+    const chamadas = { rpc: [] };
+    const client = {
+      chamadas,
+      rpc: async (nome, params) => {
+        chamadas.rpc.push([nome, params]);
+        if (opcoes.rpcImpl) return opcoes.rpcImpl(nome, params, chamadas.rpc.length);
+        return { data: { ok: true, atleta_id: opcoes.atleta && opcoes.atleta.id, atleta_nome: opcoes.atleta && opcoes.atleta.name, ja_registrado: false }, error: null };
+      },
+      from(tabela) {
+        const builder = {
+          filtros: {},
+          select() { return this; },
+          eq(coluna, valor) { this.filtros[coluna] = valor; return this; },
+          is() { return this; },
+          order() { return this; },
+          async maybeSingle() {
+            if (tabela === "athletes") {
+              return opcoes.atleta && this.filtros.qr_token === TOKEN
+                ? { data: opcoes.atleta, error: null }
+                : { data: null, error: null };
+            }
+            if (tabela === "profiles") {
+              return { data: opcoes.foto ? { photo_data: opcoes.foto } : null, error: null };
+            }
+            return { data: null, error: null };
+          },
+          then(resolve, reject) {
+            const dados = tabela === "trainings" ? (opcoes.treinos || [])
+              : tabela === "games" ? (opcoes.jogos || []) : [];
+            return Promise.resolve({ data: dados, error: null }).then(resolve, reject);
+          }
+        };
+        return builder;
+      }
+    };
+    return client;
+  }
+
+  let seqConta = 0;
+  function montarTela(client, appData) {
+    global.window.SF_APP_DATA = appData;
+    const el = criarElementoFake("div");
+    const uid = "adm-teste-" + (++seqConta);
+    const cleanup = sf.novidade.montar(el, {
+      isDemo: () => false,
+      isAdmin: () => true,
+      user: () => ({ id: uid, role: "admin" }),
+      client: async () => client,
+      toast: () => {}
+    });
+    return { el, cleanup, $: (nome) => el.querySelector('[data-sfpq="' + nome + '"]') };
+  }
+
+  const ATLETA = { id: "11111111-1111-4111-8111-111111111111", name: "Maria Exemplo", archived_at: null };
+  const FOTO = "data:image/png;base64,iVBORw0KGgo=";
+
+  await ok("identificarAtleta: acha pelo token com foto, sem registrar", async () => {
+    const client = criarClientFake({ atleta: ATLETA, foto: FOTO });
+    const r = await sf.identificarAtleta({ client, token: TOKEN });
+    assert.strictEqual(r.ok, true);
+    assert.strictEqual(r.nome, "Maria Exemplo");
+    assert.strictEqual(r.foto, FOTO);
+    assert.strictEqual(r.arquivado, false);
+    const nao = await sf.identificarAtleta({ client, token: "9b2f4c1a-7d3e-4a5b-8c6d-1e2f3a4b5c6d" });
+    assert.strictEqual(nao.ok, false);
+    assert.strictEqual(nao.naoEncontrado, true);
+    assert.strictEqual((await sf.identificarAtleta({ client: null, token: TOKEN })).ok, false);
+    const semColuna = { from: () => ({ select() { return this; }, eq() { return this; },
+      maybeSingle: async () => ({ data: null, error: { code: "42703", message: "column athletes.qr_token does not exist" } }) }) };
+    const erro = await sf.identificarAtleta({ client: semColuna, token: TOKEN });
+    assert.strictEqual(erro.ok, false);
+    assert.ok(/ainda não foi ativada/.test(erro.mensagem), erro.mensagem);
+    assert.strictEqual(sf.fotoSegura("javascript:alert(1)"), "");
+  });
+
+  await ok("UI sem evento hoje: botão abre a câmera, lê o QR real e identifica sem registrar", async () => {
+    let stream = null, chamadasCamera = 0;
+    implGetUserMedia = async () => { chamadasCamera++; stream = criarStreamFake(); return stream; };
+    const client = criarClientFake({ atleta: ATLETA, foto: FOTO });
+    const tela = montarTela(client, { athletes: [], trainings: [], games: [] });
+    const btn = tela.$("btn-camera");
+    assert.strictEqual(btn.disabled, false, "botão não pode nascer desabilitado sem evento");
+    assert.strictEqual(btn.textContent, "Abrir câmera");
+    assert.ok(tela.$("eventos").innerHTML.includes("Não há treino nem jogo"));
+    assert.strictEqual(tela.$("aviso-sem-evento").hidden, false);
+    btn.click(); btn.click(); // duplo toque não abre dois streams
+    await esperar(() => tela.$("resultado").innerHTML.includes("Maria Exemplo"), "identificação sem evento");
+    assert.strictEqual(chamadasCamera, 1);
+    const video = tela.$("video");
+    assert.strictEqual(video.srcObject, stream);
+    assert.ok(video.playChamadas >= 1 && video.paused === false && video.readyState >= 2);
+    assert.strictEqual(video.muted, true);
+    assert.strictEqual(video.playsInline, true);
+    assert.strictEqual(video.autoplay, true);
+    assert.strictEqual(tela.$("video-vazio").hidden, true, "sem 'Câmera desligada' com a câmera aberta");
+    assert.strictEqual(tela.$("moldura").hidden, false);
+    assert.ok(tela.$("resultado").innerHTML.includes("Não há treino nem jogo hoje, então a presença não foi registrada"));
+    assert.ok(tela.$("resultado").innerHTML.includes(FOTO), "foto do atleta identificado");
+    assert.strictEqual(client.chamadas.rpc.length, 0, "sem evento, nenhuma presença é registrada");
+    assert.ok(tela.$("lista").innerHTML.includes("Nenhum atleta confirmado"));
+    assert.strictEqual(btn.disabled, false);
+    assert.strictEqual(btn.textContent, "Parar câmera");
+    btn.click();
+    assert.strictEqual(stream.track.paradas, 1);
+    assert.strictEqual(tela.$("video-vazio").hidden, false);
+    assert.strictEqual(tela.$("video-vazio").textContent, "Câmera desligada");
+    assert.strictEqual(btn.disabled, false);
+    assert.strictEqual(btn.textContent, "Abrir câmera");
+    // Reserva manual também identifica sem evento (sem registrar).
+    tela.$("btn-manual").click();
+    assert.strictEqual(tela.$("manual").hidden, false);
+    tela.$("codigo").value = PAYLOAD_1;
+    assert.strictEqual(tela.$("btn-registrar-manual").disabled, false);
+    assert.strictEqual(tela.$("btn-registrar-manual").textContent, "Identificar atleta");
+    tela.$("resultado").innerHTML = "";
+    tela.$("btn-registrar-manual").click();
+    await esperar(() => tela.$("resultado").innerHTML.includes("Maria Exemplo"), "identificação manual");
+    assert.strictEqual(client.chamadas.rpc.length, 0);
+    tela.cleanup();
+  });
+
+  await ok("UI com evento hoje: lê o QR real, registra uma vez e fica pronta para o próximo", async () => {
+    const hoje = sf.hojeLocalISO();
+    let stream = null;
+    implGetUserMedia = async () => { stream = criarStreamFake(); return stream; };
+    const client = criarClientFake({
+      atleta: ATLETA, foto: FOTO,
+      treinos: [{ id: EVENTO.id, title: "Fundamentos", training_date: hoje, training_time: "18:00:00", place: "Quadra", archived_at: null }],
+      rpcImpl: (nome, params, vez) => ({ data: { ok: true, atleta_id: ATLETA.id, atleta_nome: ATLETA.name, ja_registrado: vez > 1 }, error: null })
+    });
+    const tela = montarTela(client, {
+      athletes: [],
+      trainings: [{ id: EVENTO.id, name: "Fundamentos", date: hoje, time: "18:00", place: "Quadra" }],
+      games: []
+    });
+    const btn = tela.$("btn-camera");
+    assert.strictEqual(btn.disabled, false);
+    btn.click();
+    await esperar(() => tela.$("resultado").innerHTML.includes("Presença confirmada"), "registro com evento");
+    assert.deepStrictEqual(client.chamadas.rpc, [["sf_registrar_presenca_qr",
+      { p_token: TOKEN, p_evento_tipo: "treino", p_evento_id: EVENTO.id }]]);
+    assert.ok(tela.$("lista").innerHTML.includes("Maria Exemplo"));
+    assert.strictEqual(tela.$("video-vazio").hidden, true);
+    // QR continua na frente da câmera: a leitura retoma sozinha e não duplica.
+    await dormir(2400);
+    assert.strictEqual(client.chamadas.rpc.length, 1, "mesmo QR na frente não registra de novo");
+    assert.strictEqual(btn.disabled, false);
+    assert.strictEqual(btn.textContent, "Parar câmera");
+    tela.cleanup();
+    assert.strictEqual(stream.track.paradas, 1);
+  });
+
+  await ok("UI permissão negada: mensagem honesta, tentar de novo funciona sem evento", async () => {
+    let tentativas = 0, stream = null;
+    implGetUserMedia = async () => {
+      tentativas++;
+      if (tentativas === 1) { const e = new Error("denied"); e.name = "NotAllowedError"; throw e; }
+      stream = criarStreamFake(); return stream;
+    };
+    const client = criarClientFake({ atleta: ATLETA, foto: FOTO });
+    const tela = montarTela(client, { athletes: [], trainings: [], games: [] });
+    const btn = tela.$("btn-camera");
+    btn.click();
+    await esperar(() => btn.textContent === "Tentar de novo", "botão tentar de novo");
+    assert.strictEqual(btn.disabled, false);
+    assert.ok(tela.$("status").textContent.includes("permissão da câmera foi negada"));
+    assert.ok(tela.$("resultado").innerHTML.includes("Câmera não abriu"));
+    assert.strictEqual(tela.$("manual").hidden, false, "entrada manual aparece como reserva");
+    assert.strictEqual(tela.$("video-vazio").textContent, "Câmera desligada");
+    btn.click();
+    await esperar(() => tela.$("resultado").innerHTML.includes("Maria Exemplo"), "retry abre e identifica");
+    assert.strictEqual(tentativas, 2);
+    assert.strictEqual(tela.$("video").srcObject, stream);
+    assert.strictEqual(client.chamadas.rpc.length, 0);
+    tela.cleanup();
+  });
+
+  await ok("UI remontagem: sair para o stream e voltar abre a câmera de novo", async () => {
+    const streams = [];
+    implGetUserMedia = async () => { const s = criarStreamFake(); streams.push(s); return s; };
+    const client = criarClientFake({ atleta: ATLETA, foto: FOTO });
+    const appData = { athletes: [], trainings: [], games: [] };
+
+    const tela1 = montarTela(client, appData);
+    tela1.$("btn-camera").click();
+    await esperar(() => tela1.$("video").srcObject === streams[0], "primeira abertura");
+    tela1.cleanup(); // host chamando o cleanup ao sair da tela
+    assert.strictEqual(streams[0].track.paradas, 1, "cleanup para o stream");
+    assert.strictEqual(tela1.$("video").srcObject, null);
+
+    const tela2 = montarTela(client, appData);
+    assert.strictEqual(tela2.$("btn-camera").disabled, false);
+    tela2.$("btn-camera").click();
+    await esperar(() => tela2.$("resultado").innerHTML.includes("Maria Exemplo"), "remontagem identifica");
+    assert.strictEqual(tela2.$("video").srcObject, streams[1]);
+    const video2 = tela2.$("video");
+    tela2.el.innerHTML = ""; // host que só limpa o conteúdo, sem cleanup
+    await esperar(() => streams[1].track.paradas >= 1, "vigia para o stream órfão", 3000);
+    assert.strictEqual(video2.srcObject, null);
+
+    const tela3 = montarTela(client, appData);
+    tela3.$("btn-camera").click();
+    await esperar(() => tela3.$("video").srcObject === streams[2], "terceira abertura");
+    tela3.cleanup();
+    assert.strictEqual(streams[2].track.paradas, 1);
+  });
+
   console.log("\n" + passaram + " testes passaram" + (process.exitCode ? " (com falhas acima)" : ""));
 })();

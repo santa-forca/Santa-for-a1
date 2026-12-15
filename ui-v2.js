@@ -1,6 +1,6 @@
 /* Santa Força — camada de interface e navegação (ui-v2)
  * Responsabilidades deste arquivo:
- *  - navegação (bottomNav/sideNav, chat, atalhos de configurações);
+ *  - navegação (bottomNav/sideNav, atalhos de configurações);
  *  - badges de notificação sincronizados com os avisos da nuvem
  *    (window.SF_CLOUD_NOTICES + evento "sf:notices-updated");
  *  - resumo do dashboard (próximo treino, atividades recentes, frequência).
@@ -358,9 +358,6 @@
       button.classList.toggle('active', on);
       if (on) button.setAttribute('aria-current', 'page');
       else button.removeAttribute('aria-current');
-      if (button.dataset.page === 'chat') {
-        button.setAttribute('aria-expanded', current === 'chat' ? 'true' : 'false');
-      }
     });
     return current;
   }
@@ -455,7 +452,7 @@
     navLastPage = currentPage() || 'dashboard';
     history.replaceState({ sfPage: navLastPage, sfScroll: 0 }, '');
   } catch { /* idem */ }
-  // Teclado do celular: altura visível real p/ o campo do chat não sumir.
+  // Teclado do celular: altura visível real (--sf-vvh) p/ as telas.
   const syncViewportHeight = () => {
     const h = window.visualViewport?.height || window.innerHeight;
     if (h) document.documentElement.style.setProperty('--sf-vvh', h + 'px');
@@ -464,23 +461,8 @@
   window.visualViewport?.addEventListener('scroll', syncViewportHeight);
   window.addEventListener('resize', syncViewportHeight);
   syncViewportHeight();
-  document.addEventListener('focusin', event => {
-    if (event.target?.id === 'chatInput') {
-      setTimeout(() => event.target.scrollIntoView(
-        { block: 'nearest', behavior: 'smooth' }), 250);
-    }
-  });
 
   function handlePageHooks(page) {
-    if (page === 'chat') {
-      const panel = $('chatWindow');
-      if (panel) {
-        panel.hidden = false;
-        panel.setAttribute('aria-hidden', 'false');
-        panel.classList.add('open');
-        panel.classList.remove('minimized');
-      }
-    }
     if (page === 'profile') window.sfEnhancements?.loadProfile?.();
     if (page === 'calendar') window.sfEnhancements?.renderCalendar?.();
     if (page === 'games') window.sfEnhancements?.renderGames?.();
@@ -566,18 +548,6 @@
       }
     }
   });
-
-  /* ------------------------------------------------------------------ */
-  /* Chat como página                                                    */
-  /* ------------------------------------------------------------------ */
-  const chat = $('chatWindow');
-  if (chat) {
-    const host = $('chatPageHost');
-    if (host && chat.parentElement !== host) host.append(chat);
-    chat.classList.remove('minimized');
-  }
-  const fab = $('chatFab');
-  if (fab) fab.hidden = !document.body.classList.contains('app-authenticated');
 
   /* ------------------------------------------------------------------ */
   /* Configurações: busca + ferramentas do administrador                 */
