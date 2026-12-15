@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Santa Força — Demonstração do aplicativo</title>
+<link rel="icon" href="./santa-forca-simbolo.png">
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;background:#05070d;color:#fff}
+header{position:sticky;top:0;background:rgba(5,7,13,.96);border-bottom:1px solid #1e3a5f;padding:12px 16px;display:flex;align-items:center;gap:12px;z-index:5}
+header img{width:44px;height:44px;border-radius:50%;object-fit:cover;border:2px solid #2f7fe0}
+header b{font-size:18px;letter-spacing:.04em}header small{display:block;color:#9fc3f2}
+.bell{margin-left:auto;position:relative;background:#0b1220;border:1px solid #2e609c;color:#fff;border-radius:50%;width:44px;height:44px;font-size:19px;cursor:pointer}
+.bell i{position:absolute;top:-4px;right:-4px;background:#e02424;color:#fff;font:700 11px/18px system-ui;min-width:18px;height:18px;border-radius:999px;font-style:normal;padding:0 4px}
+main{max-width:560px;margin:0 auto;padding:18px 16px 110px}
+.demo-tag{display:inline-block;background:#1769d6;border-radius:999px;padding:5px 12px;font-size:12px;font-weight:700;letter-spacing:.06em}
+h1{margin:12px 0 6px;font-size:28px}.muted{color:#9fc3f2;line-height:1.55}
+.card{background:#0b1220;border:1px solid #1e3a5f;border-left:3px solid #2f7fe0;border-radius:14px;padding:16px;margin:12px 0}
+.card h3{margin:0 0 6px}.card p{margin:0;color:#cbd5e1;line-height:1.55}.card small{display:block;margin-top:9px;color:#7ea6d8}
+.pill{display:inline-block;border:1px solid #2f7fe0;color:#93c5fd;border-radius:999px;padding:3px 10px;font-size:11px;margin-bottom:8px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.stat{background:#0b1220;border:1px solid #1e3a5f;border-radius:14px;padding:16px;text-align:center}
+.stat b{font-size:26px;display:block}.stat small{color:#9fc3f2}
+.page{display:none}.page.active{display:block;animation:fade .18s ease-out}@keyframes fade{from{opacity:.5}to{opacity:1}}
+nav{position:fixed;left:0;right:0;bottom:0;background:rgba(5,7,13,.97);border-top:1px solid #1e3a5f;display:flex;justify-content:space-around;padding:8px 4px calc(8px + env(safe-area-inset-bottom))}
+nav button{background:none;border:0;color:#9fc3f2;font-size:11px;display:flex;flex-direction:column;align-items:center;gap:3px;cursor:pointer;padding:6px 8px;border-radius:10px}
+nav button span{font-size:20px}nav button.active{color:#fff;background:#12305a}
+.msg{max-width:82%;padding:11px 14px;border-radius:16px;margin:9px 0;line-height:1.45}
+.msg.them{background:#12233f;border:1px solid #1e3a5f}.msg.me{background:#1769d6;margin-left:auto}
+.msg small{display:block;opacity:.75;font-size:11px;margin-bottom:3px}
+.cta{display:block;text-align:center;background:#1769d6;color:#fff;text-decoration:none;font-weight:800;border-radius:14px;padding:16px;margin:22px 0 8px}
+.note{background:#0b1220;border:1px dashed #2e609c;border-radius:14px;padding:14px;color:#9fc3f2;line-height:1.55;font-size:14px}
+</style>
+</head>
+<body>
+<header>
+ <img src="./santa-forca-simbolo.png" alt="Santa Força">
+ <div><b>SANTA FORÇA</b><small>Projeto de Basquete · Demonstração</small></div>
+ <button class="bell" onclick="show('avisos',document.querySelectorAll('nav button')[1])" aria-label="Notificações">🔔<i>3</i></button>
+</header>
+<main>
+ <section class="page active" id="inicio">
+  <span class="demo-tag">DEMONSTRAÇÃO · VISÃO DO ATLETA</span>
+  <h1>Olá, Atleta! 🏀</h1>
+  <p class="muted">Assim é o aplicativo do Santa Força por dentro. Toque nas opções embaixo pra conhecer cada parte. Os dados aqui são só de exemplo.</p>
+  <div class="card"><span class="pill">Hoje tem treino</span><h3>Treinamento da equipe</h3><p>Hoje, às 19h, na quadra do projeto. Não esquece a garrafa de água!</p><small>Calendário · Treino</small></div>
+  <div class="grid">
+   <div class="stat"><b>12</b><small>Vitórias do time</small></div>
+   <div class="stat"><b>3</b><small>Treinos esta semana</small></div>
+   <div class="stat"><b>92%</b><small>Sua frequência</small></div>
+   <div class="stat"><b>1</b><small>Jogo no sábado</small></div>
+  </div>
+  <div class="card"><span class="pill">Comunicado do ADM</span><h3>Uniforme novo chegou!</h3><p>Os uniformes da temporada já estão disponíveis. Retirar com a comissão antes do treino.</p><small>Comunicados</small></div>
+ </section>
+
+ <section class="page" id="avisos">
+  <span class="demo-tag">SININHO DE NOTIFICAÇÕES</span>
+  <h1>Notificações</h1>
+  <p class="muted">Tudo que acontece no aplicativo aparece aqui: comunicados, lembretes, treinos e jogos do calendário — com o númerozinho no sininho, igual ao WhatsApp.</p>
+  <div class="card"><h3>Lembrete: trazer documento</h3><p>Quem ainda não entregou a cópia do documento, trazer no próximo treino.</p><small>Lembrete do ADM · some em 24h</small></div>
+  <div class="card"><h3>Treinamento da equipe</h3><p>Amanhã · 19:00 · Quadra do projeto</p><small>Calendário · Treino</small></div>
+  <div class="card"><h3>Jogo: Santa Força × Visitantes</h3><p>Sábado · 16:00 · Ginásio municipal</p><small>Calendário · Jogo</small></div>
+  <div class="card"><h3>Uniforme novo chegou!</h3><p>Retirar com a comissão antes do treino.</p><small>Comunicado do ADM</small></div>
+ </section>
+
+ <section class="page" id="calendario">
+  <span class="demo-tag">CALENDÁRIO</span>
+  <h1>Calendário</h1>
+  <p class="muted">Treinos e jogos marcados pela comissão aparecem na hora no seu celular.</p>
+  <div class="card"><span class="pill">Treino</span><h3>Treinamento da equipe</h3><p>Hoje · 19:00 · Quadra do projeto</p></div>
+  <div class="card"><span class="pill">Treino</span><h3>Treino físico e fundamentos</h3><p>Quinta · 19:00 · Quadra do projeto</p></div>
+  <div class="card"><span class="pill">Jogo</span><h3>Santa Força × Visitantes</h3><p>Sábado · 16:00 · Ginásio municipal</p></div>
+  <div class="note">No dia do treino ou do jogo, o aplicativo te lembra automaticamente na tela inicial. No dia seguinte, o aviso some sozinho.</div>
+ </section>
+
+ <section class="page" id="chat">
+  <span class="demo-tag">CHAT DO TIME</span>
+  <h1>Chat</h1>
+  <p class="muted">Grupo geral da equipe e conversa individual com a administração, com fotos e arquivos.</p>
+  <div class="msg them"><small>Comissão</small>Boa tarde, equipe! Treino hoje às 19h, não atrasem. 🏀</div>
+  <div class="msg them"><small>Atleta</small>Presença confirmada!</div>
+  <div class="msg me">Chego um pouco antes pra ajudar a montar a quadra.</div>
+  <div class="msg them"><small>Comissão</small>Perfeito. Sábado tem jogo, conto com todos.</div>
+ </section>
+
+ <section class="page" id="perfil">
+  <span class="demo-tag">SEU PERFIL</span>
+  <h1>Meu perfil</h1>
+  <p class="muted">Sua foto, nickname, número da camisa e posição — salvos na sua conta, em qualquer aparelho.</p>
+  <div class="card" style="text-align:center">
+   <img src="./santa-forca-simbolo.png" alt="" style="width:104px;height:104px;border-radius:50%;object-fit:cover;border:3px solid #2f7fe0">
+   <h3 style="margin-top:12px">Atleta Santa Força</h3>
+   <p>@atleta · Camisa 10 · Armador</p>
+   <small>Ao escolher a foto, você ajusta a área e o zoom igual ao Instagram.</small>
+  </div>
+  <div class="grid">
+   <div class="stat"><b>12</b><small>Vitórias do time</small></div>
+   <div class="stat"><b>648</b><small>Pontos do time</small></div>
+  </div>
+  <a class="cta" href="./">Quero entrar no aplicativo de verdade</a>
+  <div class="note">Esta é só uma demonstração com dados de exemplo. No aplicativo de verdade, você cria sua conta gratuita de atleta e vê os avisos, treinos e jogos reais do projeto.</div>
+ </section>
+</main>
+<nav>
+ <button class="active" onclick="show('inicio',this)"><span>🏠</span>Início</button>
+ <button onclick="show('avisos',this)"><span>🔔</span>Avisos</button>
+ <button onclick="show('calendario',this)"><span>📅</span>Calendário</button>
+ <button onclick="show('chat',this)"><span>💬</span>Chat</button>
+ <button onclick="show('perfil',this)"><span>👤</span>Perfil</button>
+</nav>
+<script>
+function show(id,btn){
+ document.querySelectorAll('.page').forEach(p=>p.classList.toggle('active',p.id===id));
+ document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b===btn));
+ window.scrollTo({top:0,behavior:'smooth'});
+}
+</script>
+</body>
+</html>
