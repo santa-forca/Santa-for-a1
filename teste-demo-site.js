@@ -385,9 +385,26 @@ for (const variant of [{ native: null, label: 'site sem Capacitor' }, { native: 
 
   // Cache/allowlist: chat fora, QR de presença dentro e atualizado.
   const sw = read('sw.js');
-  ok('sw.js: precache sem sf-chat.js, com sf-presenca-qr.js e cache v330',
+  ok('sw.js: precache sem sf-chat.js, com sf-presenca-qr.js e cache v331',
     !sw.includes('sf-chat.js') && sw.includes('"./sf-presenca-qr.js"') &&
-    sw.includes('santa-forca-shell-v330'));
+    sw.includes('santa-forca-shell-v331'));
+  // Sem zoom de página (pinça/toque duplo) no app, no site e na demo.
+  const indexHtml = read('index.html');
+  const tema = read('sf-theme-azul.css');
+  const controles = read('sf-controls.js');
+  const viewportSemZoom = html =>
+    /maximum-scale=1/.test(html) && /user-scalable=no/.test(html);
+  ok('zoom: viewport sem ampliação no index.html e na demo.html',
+    viewportSemZoom(indexHtml) && viewportSemZoom(demo));
+  ok('zoom: touch-action pan-x pan-y (rolagem sim, pinça não) e sem manipulation',
+    tema.includes('html, body { touch-action: pan-x pan-y; }') &&
+    demo.includes('touch-action:pan-x pan-y') &&
+    !indexHtml.includes('touch-action:manipulation') &&
+    !demo.includes('touch-action:manipulation'));
+  ok('zoom: guarda de pinça no app e na demo, recorte de foto liberado',
+    controles.includes("addEventListener('touchmove'") &&
+    controles.includes("closest('.sf-crop-view')") &&
+    demo.includes("addEventListener('touchmove'"));
   const workflow = read('.github/workflows/android-apk.yml');
   const allowlist = workflow.match(/WWW_ALLOWLIST: \|([\s\S]*?)\n\njobs:/)[1];
   ok('workflow: allowlist sem sf-chat.js e com sf-presenca-qr.js',
@@ -395,6 +412,9 @@ for (const variant of [{ native: null, label: 'site sem Capacitor' }, { native: 
     /^\s+sf-presenca-qr\.js\s*$/m.test(allowlist));
   ok('workflow: sf-chat.js barrado como arquivo morto no www e no APK',
     (workflow.match(/'sf-chat\.js'/g) || []).length >= 2);
+  ok('workflow: WebView sem zoom (setSupportZoom(false) na MainActivity)',
+    workflow.includes('settings.setSupportZoom(false)') &&
+    workflow.includes('settings.setBuiltInZoomControls(false)'));
   ok('workflow: AndroidManifest gerado declara permissão de câmera (QR)',
     workflow.includes('android.permission.CAMERA') &&
     workflow.includes('android.hardware.camera'));

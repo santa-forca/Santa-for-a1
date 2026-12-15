@@ -604,6 +604,12 @@ th, td { font-size: calc(13px * var(--user-font-scale, 1)) !important; }
   max-width: 100%; overflow: hidden; text-overflow: ellipsis;
 }
 
+/* Sem zoom de página: pinça/toque duplo não ampliam o aplicativo nem o
+   site (pan-x/pan-y mantém a rolagem normal; quem precisa de gesto
+   próprio, como o recorte de foto .sf-crop-view, declara touch-action
+   mais específico). Ampliar texto continua nas configurações de
+   acessibilidade (Tamanho do texto). */
+html, body { touch-action: pan-x pan-y; }
 *, *::before, *::after {
   -webkit-user-select: none !important;
   user-select: none !important;

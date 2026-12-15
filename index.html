@@ -5,7 +5,7 @@
 <meta charset="utf-8"/>
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://unpkg.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://cdn.jsdelivr.net https://unpkg.com; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'">
 <title>Santa Força — Projeto de Basquete</title>
-<meta content="width=device-width,initial-scale=1,viewport-fit=cover" name="viewport"/>
+<meta content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" name="viewport"/>
 <meta content="#000000" name="theme-color"/>
 <meta content="Painel de gestão esportiva do projeto social Santa Força: treinos, jogos, comunicados, frequência e modalidades." name="description"/>
 <link href="manifest.webmanifest" rel="manifest"/>
@@ -182,7 +182,7 @@ html,body{max-width:100%;overflow-x:hidden}
 }
 @media(max-width:380px){#page-dashboard .hero h2{font-size:25px}}
 [hidden]{display:none!important}
-button,a,input,select,textarea{touch-action:manipulation}
+html,body{touch-action:pan-x pan-y}button,a,input,select,textarea{touch-action:pan-x pan-y}
 button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--gold2);outline-offset:2px}
 @media(max-width:600px){.bottom-nav{padding-bottom:max(10px,env(safe-area-inset-bottom));}.presence-controls button{min-height:42px}.icon-btn{min-width:40px;min-height:40px}dialog{max-height:85dvh}}
 @media(orientation:landscape) and (max-height:500px){dialog{max-height:82dvh}}
@@ -194,7 +194,7 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 :root{--sf-black:#000000;--sf-panel:#121212;--sf-panel-2:#181818;--sf-line:rgba(195,0,16,.26);--sf-gold:#e10012;--sf-gold-bright:#ff8a8f;--sf-muted:#c4c4c4;--sf-text:#ffffff;--sf-radius:20px;color-scheme:dark}
 html{background:var(--sf-black);scroll-behavior:smooth}
 body{background:radial-gradient(ellipse at 50% -12%,rgba(167,0,14,.15),transparent 42%),linear-gradient(180deg,#0e0e0e 0%,#000000 42%,#000000 100%);color:var(--sf-text);font-family:Inter,"DM Sans",system-ui,-apple-system,"Segoe UI",sans-serif;min-height:100dvh}
-button{touch-action:manipulation}
+button{touch-action:pan-x pan-y}
 .app-shell{min-height:100dvh;background:transparent}
 .sidebar{background:linear-gradient(180deg,#0f0f0f,#000000);border-color:#2c1718}
 .brand-mark,.brand-mark.small{border:1px solid rgba(203,0,17,.58);background:#0e0e0e;box-shadow:0 0 22px rgba(184,0,15,.13)}

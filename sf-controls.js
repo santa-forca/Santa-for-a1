@@ -343,6 +343,25 @@
     return ['', 'text', 'search', 'url', 'tel', 'email', 'password', 'number']
       .indexOf((campo.type || '').toLowerCase()) !== -1;
   }
+  /* Sem zoom de página: pinça com dois dedos e toque duplo não ampliam
+     o aplicativo/site (viewport maximum-scale=1/user-scalable=no +
+     touch-action pan-x pan-y no CSS; esta guarda cobre WebView/navegador
+     que ignore a meta). Rolagem normal de um dedo intacta; o recorte de
+     foto (.sf-crop-view) mantém a pinça própria. Ampliar texto continua
+     nas configurações de acessibilidade (Tamanho do texto). */
+  document.addEventListener('touchmove', function (e) {
+    if (!e.touches || e.touches.length < 2) return;
+    var alvo = e.target;
+    if (alvo && typeof alvo.closest === 'function' &&
+        alvo.closest('.sf-crop-view')) return;
+    e.preventDefault();
+  }, { passive: false });
+  document.addEventListener('gesturestart', function (e) {
+    var alvo = e.target;
+    if (alvo && typeof alvo.closest === 'function' &&
+        alvo.closest('.sf-crop-view')) return;
+    e.preventDefault();
+  });
   ['contextmenu', 'selectstart'].forEach(function (tipo) {
     document.addEventListener(tipo, function (e) {
       if (!sfTextoCopiavel(e.target)) e.preventDefault();
