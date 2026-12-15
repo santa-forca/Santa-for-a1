@@ -340,7 +340,11 @@
   function qrSvg(text, label) {
     var qr = qrMatrix(text);
     if (!qr) return null;
-    var quiet = 4, total = qr.size + quiet * 2, path = "";
+    /* Quiet zone enxuta (2 módulos) + padding pequeno do cartão branco:
+     * margem branca pequena e igual dos quatro lados, sem o QR ficar
+     * perdido no meio de um quadrado branco enorme; 2 módulos em volta,
+     * somados ao padding do cartão, bastam para a câmera da chamada ler. */
+    var quiet = 2, total = qr.size + quiet * 2, path = "";
     for (var y = 0; y < qr.size; y++) {
       for (var x = 0; x < qr.size; x++) {
         if (qr.modules[y][x]) path += "M" + (x + quiet) + " " + (y + quiet) + "h1v1h-1z";
@@ -407,7 +411,7 @@
   /* ================= CSS próprio (prefixo sfct-, sem vazar) ================= */
 
   var CSS = [
-    ".sfct{box-sizing:border-box;max-width:460px;margin:0 auto;padding:4px 2px 18px;color:#fff;",
+    ".sfct{box-sizing:border-box;max-width:460px;margin:0 auto;padding:4px 2px 18px;color:#fff;overflow-x:hidden;",
     "font-family:inherit;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}",
     ".sfct *{box-sizing:border-box}",
     ".sfct-tools{background:#111;border:1px solid #333;border-radius:16px;padding:14px;margin:0 0 14px}",
@@ -442,18 +446,47 @@
     ".sfct-cell small{display:block;font-size:10px;font-weight:800;letter-spacing:.16em;",
     "text-transform:uppercase;color:#ffb3b3;margin-bottom:4px}",
     ".sfct-cell strong{font-size:16px;overflow-wrap:anywhere}",
-    ".sfct-qr{margin:18px auto 0;background:#fff;border-radius:18px;padding:12px;",
-    "width:min(74vw,300px);text-align:center;transition:width .2s ease}",
-    ".sfct-zoom .sfct-qr{width:min(92vw,420px)}",
-    ".sfct-qr-svg{display:block;width:100%;height:auto}",
-    ".sfct-qr-code{font-family:ui-monospace,monospace;font-size:11px;letter-spacing:.04em;word-break:break-all;text-align:center;opacity:.85;margin:2px 0 0}.sfct-qr-caption{color:#111;font-size:13px;font-weight:700;margin:9px 2px 2px;line-height:1.4}",
+    /* Cartão branco do QR: ocupa a largura útil do cartão, padding mínimo
+     * e igual; o QR preenche o branco (quiet zone de 2 módulos no SVG). */
+    ".sfct-qr{margin:18px auto 0;background:#fff;color:#111;border-radius:16px;",
+    "padding:6px;width:min(100%,320px);max-width:100%;text-align:center}",
+    ".sfct-qr-svg{display:block;width:100%;height:auto;max-width:100%}",
+    /* Texto/código SEMPRE escuros sobre o branco (antes o código herdava o
+     * branco do cartão e sumia no fundo branco). */
+    ".sfct-qr-caption{color:#111;font-size:13px;font-weight:700;margin:6px 2px 0;line-height:1.35}",
+    ".sfct-qr-code{color:#7a0300;font-family:ui-monospace,monospace;font-size:12px;",
+    "font-weight:700;letter-spacing:.02em;word-break:break-all;text-align:center;margin:3px 2px 2px;line-height:1.4}",
+    /* Esconder/mostrar: some o cartão branco inteiro, fica o aviso no lugar. */
+    ".sfct-qr-escondido{display:none;margin:18px 0 0;border:1px dashed #555;border-radius:16px;",
+    "padding:22px 14px;text-align:center;color:#cfcfcf;font-size:14px;line-height:1.5}",
+    ".sfct-qr-oculto [data-sfct-card]>.sfct-qr{display:none}",
+    ".sfct-qr-oculto .sfct-qr-escondido{display:block}",
+    /* Ampliar: overlay fixo centrado na tela (nunca cresce dentro do cartão,
+     * que cortava o QR e jogava para o canto parecendo zoom na tela). */
+    ".sfct-qr-overlay{position:fixed;inset:0;z-index:99990;display:none;align-items:center;",
+    "justify-content:center;padding:16px;box-sizing:border-box;overflow-x:hidden;",
+    "background:rgba(0,0,0,.88)}",
+    ".sfct-qr-overlay.sfct-aberto{display:flex}",
+    ".sfct-qr-overlay[hidden]{display:none}",
+    ".sfct-qr-overlay-card{box-sizing:border-box;width:min(420px,calc(100vw - 32px));",
+    "max-width:100%;max-height:calc(100dvh - 32px);overflow-y:auto;overflow-x:hidden;margin:auto;",
+    "background:linear-gradient(150deg,#1a1a1a 0%,#000 55%,#2b0505 130%);color:#fff;",
+    "border:1px solid #e10600;border-radius:20px;padding:14px;",
+    "box-shadow:0 18px 44px rgba(0,0,0,.6)}",
+    ".sfct-qr-overlay-head{display:flex;align-items:center;gap:10px;margin:0 0 12px}",
+    ".sfct-qr-overlay-head strong{font-size:16px;letter-spacing:.04em}",
+    ".sfct-qr-overlay-head .sfct-btn{flex:0 0 auto;margin-left:auto}",
+    ".sfct-qr-grande{margin:0 auto;width:100%;max-width:100%}",
+    ".sfct-qr-overlay .sfct-btn{width:100%;margin-top:12px}",
+    ".sfct-qr-overlay-head .sfct-btn{width:auto;margin-top:0}",
     ".sfct-qr-erro{margin:18px 0 0;background:rgba(225,6,0,.14);border:1px solid rgba(255,107,97,.55);",
     "border-radius:14px;padding:14px;font-size:14px;line-height:1.5;color:#ffe1de}",
-    ".sfct-actions{display:flex;gap:10px;flex-wrap:wrap;margin:16px 0 0}",
-    ".sfct-btn{flex:1 1 140px;min-height:48px;border-radius:12px;border:1px solid #e10600;",
-    "background:#e10600;color:#fff;font-size:15px;font-weight:800;cursor:pointer;padding:0 14px}",
+    ".sfct-actions{display:flex;gap:10px;flex-wrap:wrap;margin:16px 0 0;max-width:100%}",
+    ".sfct-btn{flex:1 1 100px;min-width:0;min-height:48px;border-radius:12px;border:1px solid #e10600;",
+    "background:#e10600;color:#fff;font-size:15px;font-weight:800;cursor:pointer;padding:0 10px}",
     ".sfct-btn-sec{background:transparent;color:#fff;border-color:#555}",
     ".sfct-btn:active{transform:scale(.98)}",
+    ".sfct-btn[disabled]{opacity:.45;cursor:default;transform:none}",
     ".sfct-note{font-size:13px;color:#cfcfcf;line-height:1.5;margin:14px 2px 0}",
     ".sfct-status{background:#111;border:1px solid #333;border-radius:16px;padding:22px 18px;",
     "font-size:15px;line-height:1.55;color:#eee}",
@@ -683,16 +716,36 @@
       return '<div class="sfct-cell"><small>' + rotulo + "</small><strong>" +
         esc(campo(valor)) + "</strong></div>";
     };
-    var qrHtml;
+    var qrHtml, overlayHtml = "";
     if (dados.qrPayload) {
       var svg = qrSvg(dados.qrPayload, "QR Code da carteirinha de " + nome);
-      qrHtml = svg
-        ? '<div class="sfct-qr">' + svg + '<p class="sfct-qr-caption">' +
-          (demo ? "QR de exemplo: não vale para chamada."
-            : "Mostre este código na chamada do treino.") + "</p>" +
-          (demo ? "" : '<p class="sfct-qr-code">' + esc(dados.qrPayload) + "</p>") + "</div>"
-        : '<div class="sfct-qr-erro" role="alert">O código recebido não coube no QR Code. ' +
+      if (svg) {
+        /* Mesmo payload no cartão e no ampliado: a leitura da presença
+         * continua resolvendo o mesmo token, sem código novo. */
+        var caixaQr = function (classe, atributo) {
+          return '<div class="sfct-qr' + classe + '"' + atributo + ">" + svg +
+            '<p class="sfct-qr-caption">' +
+            (demo ? "QR de exemplo: não vale para chamada."
+              : "Mostre este código na chamada do treino.") + "</p>" +
+            (demo ? "" : '<p class="sfct-qr-code">' + esc(dados.qrPayload) + "</p>") + "</div>";
+        };
+        qrHtml = caixaQr("", " data-sfct-qr-box") +
+          '<div class="sfct-qr-escondido" data-sfct-qr-escondido hidden>' +
+          "QR escondido.<br>Toque em <strong>Mostrar QR</strong> para ver de novo.</div>";
+        overlayHtml =
+          '<div class="sfct-qr-overlay" data-sfct-qr-overlay hidden role="dialog" ' +
+          'aria-modal="true" aria-label="QR Code ampliado da carteirinha de ' + esc(nome) + '">' +
+          '<div class="sfct-qr-overlay-card">' +
+          '<div class="sfct-qr-overlay-head"><strong>QR DA CARTEIRINHA</strong>' +
+          '<button type="button" class="sfct-btn sfct-btn-sec" data-sfct-zoom-close ' +
+          'aria-label="Fechar QR ampliado">Fechar ×</button></div>' +
+          caixaQr(" sfct-qr-grande", "") +
+          '<button type="button" class="sfct-btn" data-sfct-zoom-reduzir>Reduzir QR</button>' +
+          "</div></div>";
+      } else {
+        qrHtml = '<div class="sfct-qr-erro" role="alert">O código recebido não coube no QR Code. ' +
           "Avise a administração.</div>";
+      }
     } else {
       qrHtml = '<div class="sfct-qr-erro" role="alert">' +
         esc(dados.qrErro || "QR Code indisponível agora.") + "</div>";
@@ -713,13 +766,15 @@
       celula("Camisa", dados.camisa === "" || dados.camisa == null ? "" : "Nº " + dados.camisa) +
       celula("Categoria", dados.categoria) +
       celula("Modalidade", dados.modalidade || "Basquete") +
-      "</div>" + qrHtml + "</section>";
+      "</div>" + qrHtml + "</section>" + overlayHtml;
   }
 
-  function acoesHtml(comZoom) {
+  function acoesHtml(comQr) {
     return '<div class="sfct-actions">' +
-      (comZoom ? '<button type="button" class="sfct-btn sfct-btn-sec" data-sfct-zoom ' +
-        'aria-pressed="false">Ampliar QR</button>' : "") +
+      (comQr ? '<button type="button" class="sfct-btn sfct-btn-sec" data-sfct-toggle-qr ' +
+        'aria-pressed="false">Esconder QR</button>' +
+        '<button type="button" class="sfct-btn sfct-btn-sec" data-sfct-zoom ' +
+        'aria-pressed="false" aria-haspopup="dialog">Ampliar QR</button>' : "") +
       '<button type="button" class="sfct-btn" data-sfct-refresh>Atualizar</button></div>';
   }
 
@@ -756,19 +811,106 @@
       return true;
     }
 
+    function definirClasse(node, classe, ligado) {
+      if (!node || !node.classList) return;
+      if (ligado && node.classList.add) node.classList.add(classe);
+      else if (!ligado && node.classList.remove) node.classList.remove(classe);
+      else if (!!node.classList.contains(classe) !== !!ligado) node.classList.toggle(classe);
+    }
+    function buscar(sel) { return el.querySelector ? el.querySelector(sel) : null; }
+
     function ligarAcoes(aoAtualizar) {
-      var refresh = el.querySelector && el.querySelector("[data-sfct-refresh]");
+      var refresh = buscar("[data-sfct-refresh]");
       if (refresh && refresh.addEventListener) {
         refresh.addEventListener("click", function () { aoAtualizar(); });
       }
-      var zoom = el.querySelector && el.querySelector("[data-sfct-zoom]");
+      var wrap = buscar("[data-sfct-wrap]");
+      var alternar = buscar("[data-sfct-toggle-qr]");
+      var zoom = buscar("[data-sfct-zoom]");
+      var overlay = buscar("[data-sfct-qr-overlay]");
+      var escondido = buscar("[data-sfct-qr-escondido]");
+      var fecharBtn = buscar("[data-sfct-zoom-close]");
+      var reduzirBtn = buscar("[data-sfct-zoom-reduzir]");
+      var ampliado = false;
+
+      function aplicarOculto() {
+        definirClasse(wrap, "sfct-qr-oculto", !!estado.qrOculto);
+        if (escondido) escondido.hidden = !estado.qrOculto;
+        if (alternar) {
+          alternar.textContent = estado.qrOculto ? "Mostrar QR" : "Esconder QR";
+          if (alternar.setAttribute) {
+            alternar.setAttribute("aria-pressed", estado.qrOculto ? "true" : "false");
+          }
+        }
+        if (zoom) {
+          zoom.disabled = !!estado.qrOculto;
+          if (zoom.setAttribute) {
+            if (estado.qrOculto) zoom.setAttribute("disabled", "");
+            else if (zoom.removeAttribute) zoom.removeAttribute("disabled");
+          }
+        }
+      }
+
+      function fecharOverlay(devolverFoco) {
+        if (!ampliado && !(overlay && overlay.classList &&
+            overlay.classList.contains("sfct-aberto"))) return;
+        ampliado = false;
+        definirClasse(overlay, "sfct-aberto", false);
+        if (overlay) overlay.hidden = true;
+        if (zoom) {
+          zoom.textContent = "Ampliar QR";
+          if (zoom.setAttribute) zoom.setAttribute("aria-pressed", "false");
+          if (devolverFoco && zoom.focus) zoom.focus();
+        }
+        if (estado.sfctEsc && typeof document !== "undefined" &&
+            document.removeEventListener) {
+          document.removeEventListener("keydown", estado.sfctEsc);
+          estado.sfctEsc = null;
+        }
+      }
+      function abrirOverlay() {
+        if (!overlay || estado.qrOculto) return;
+        ampliado = true;
+        overlay.hidden = false;
+        definirClasse(overlay, "sfct-aberto", true);
+        if (zoom) {
+          zoom.textContent = "Reduzir QR";
+          if (zoom.setAttribute) zoom.setAttribute("aria-pressed", "true");
+        }
+        if (typeof document !== "undefined" && document.addEventListener) {
+          if (estado.sfctEsc && document.removeEventListener) {
+            document.removeEventListener("keydown", estado.sfctEsc);
+          }
+          estado.sfctEsc = function (ev) {
+            if (ev && (ev.key === "Escape" || ev.key === "Esc")) fecharOverlay(true);
+          };
+          document.addEventListener("keydown", estado.sfctEsc);
+        }
+        if (fecharBtn && fecharBtn.focus) fecharBtn.focus();
+      }
+
+      aplicarOculto();
+      if (alternar && alternar.addEventListener) {
+        alternar.addEventListener("click", function () {
+          estado.qrOculto = !estado.qrOculto;
+          if (estado.qrOculto) fecharOverlay(false);
+          aplicarOculto();
+        });
+      }
       if (zoom && zoom.addEventListener) {
         zoom.addEventListener("click", function () {
-          var wrap = el.querySelector("[data-sfct-wrap]");
-          if (!wrap || !wrap.classList) return;
-          var ampliado = wrap.classList.toggle("sfct-zoom");
-          zoom.textContent = ampliado ? "Reduzir QR" : "Ampliar QR";
-          if (zoom.setAttribute) zoom.setAttribute("aria-pressed", ampliado ? "true" : "false");
+          if (ampliado) fecharOverlay(true); else abrirOverlay();
+        });
+      }
+      [fecharBtn, reduzirBtn].forEach(function (btn) {
+        if (btn && btn.addEventListener) {
+          btn.addEventListener("click", function () { fecharOverlay(true); });
+        }
+      });
+      if (overlay && overlay.addEventListener) {
+        /* Toque no fundo escuro (fora do cartão) também reduz. */
+        overlay.addEventListener("click", function (ev) {
+          if (ev && ev.target === overlay) fecharOverlay(true);
         });
       }
     }
@@ -919,6 +1061,7 @@
       cardHtml: cardHtml,
       carregarCarteirinha: carregarCarteirinha,
       mensagemErroToken: mensagemErroToken,
+      _css: CSS,
       _qr: { QR_M: QR_M, QR_ALIGN: QR_ALIGN, QR_REMAINDER: QR_REMAINDER,
         qrFormatBits: qrFormatBits, qrVersionBits: qrVersionBits }
     };

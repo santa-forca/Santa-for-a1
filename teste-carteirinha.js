@@ -183,15 +183,22 @@ function decodeQr(qr) {
 class Stub {
   constructor() {
     this.value = ""; this.textContent = ""; this.listeners = {}; this.attrs = {};
+    this.hidden = false; this.disabled = false; this.focused = false;
     const set = new Set();
     this.classList = {
-      toggle: c => { if (set.has(c)) { set.delete(c); return false; } set.add(c); return true; },
-      contains: c => set.has(c), add: c => set.add(c)
+      toggle: (c, force) => {
+        const on = force === undefined ? !set.has(c) : !!force;
+        if (on) set.add(c); else set.delete(c);
+        return on;
+      },
+      contains: c => set.has(c), add: c => set.add(c), remove: c => set.delete(c)
     };
   }
   addEventListener(ev, fn) { this.listeners[ev] = fn; }
   setAttribute(k, v) { this.attrs[k] = v; }
-  click() { if (this.listeners.click) this.listeners.click(); }
+  removeAttribute(k) { delete this.attrs[k]; }
+  focus() { this.focused = true; }
+  click(ev) { if (this.listeners.click) this.listeners.click(ev); }
 }
 class FakeEl {
   constructor() { this._html = ""; this.stubs = {}; }
@@ -275,10 +282,27 @@ function resetGlobals() {
   await ok("format info M/máscara 0 bate com a tabela conhecida", () => {
     assert.strictEqual(cart._qr.qrFormatBits(0), 0b101010000010010);
   });
-  await ok("qrSvg tem quiet zone e só preto/branco", () => {
+  await ok("qrSvg tem quiet zone enxuta (2 módulos) e só preto/branco", () => {
     const svg = cart.qrSvg("SF1:" + TOKEN1, "teste");
-    assert.ok(svg.includes('viewBox="0 0 37 37"')); // 29 + 2*4
+    assert.ok(svg.includes('viewBox="0 0 33 33"')); // 29 + 2*2, margem pequena e igual
     assert.ok(svg.includes('fill="#ffffff"') && svg.includes('fill="#000000"'));
+    // payload continua decodificando igual (leitura da presença preservada)
+    assert.strictEqual(decodeQr(cart.qrMatrix("SF1:" + TOKEN1)), "SF1:" + TOKEN1);
+  });
+  await ok("CSS: código escuro no branco, QR preenche o cartão, ampliar é overlay centrado", () => {
+    const css = cart._css;
+    assert.ok(/\.sfct-qr-code\{color:#7a0300/.test(css), "código escuro sobre o branco");
+    assert.ok(/\.sfct-qr-caption\{color:#111/.test(css), "legenda escura sobre o branco");
+    assert.ok(css.includes(".sfct-qr{margin:18px auto 0;background:#fff;color:#111"));
+    assert.ok(css.includes("padding:6px;width:min(100%,320px)"), "padding mínimo, largura útil");
+    assert.ok(!css.includes(".sfct-zoom"), "sem o zoom antigo que vazava para o canto");
+    assert.ok(css.includes(".sfct-qr-overlay{position:fixed;inset:0"), "overlay fixo na tela");
+    assert.ok(css.includes("align-items:center;") && css.includes("justify-content:center"),
+      "overlay centrado nos dois eixos");
+    assert.ok(css.includes("width:min(420px,calc(100vw - 32px))"), "cabe na largura do celular");
+    assert.ok(css.includes("overflow-x:hidden"), "sem rolagem horizontal");
+    assert.ok(css.includes(".sfct-qr-oculto [data-sfct-card]>.sfct-qr{display:none}"),
+      "esconder some com o cartão branco");
   });
 
   /* ---- token / payload ---- */
@@ -369,12 +393,47 @@ function resetGlobals() {
       "data:image/png;base64", "sfct-qr-svg", "santa-forca-simbolo.png"])
       assert.ok(el.innerHTML.includes(trecho), trecho);
     assert.ok(el.innerHTML.includes("SF1:" + TOKEN1), "código impresso sob o QR para entrada manual");
-    // botão Ampliar QR funciona
+    // mesmo payload no cartão e no ampliado (presença lê o mesmo token)
+    assert.strictEqual(el.innerHTML.split("SF1:" + TOKEN1).length - 1, 2,
+      "payload igual no QR normal e no ampliado");
+    assert.ok(el.innerHTML.includes('data-sfct-qr-overlay hidden'), "overlay começa fechado");
+    assert.ok(el.innerHTML.includes('role="dialog"') && el.innerHTML.includes('aria-modal="true"'));
+    // Esconder QR / Mostrar QR de volta
+    const wrap = el.querySelector("[data-sfct-wrap]");
+    const alternar = el.querySelector("[data-sfct-toggle-qr]");
     const zoom = el.querySelector("[data-sfct-zoom]");
-    assert.ok(zoom, "botão ampliar presente");
+    assert.ok(alternar && zoom, "botões esconder e ampliar presentes");
+    alternar.click();
+    assert.ok(wrap.classList.contains("sfct-qr-oculto"), "QR escondido");
+    assert.strictEqual(alternar.textContent, "Mostrar QR");
+    assert.strictEqual(alternar.attrs["aria-pressed"], "true");
+    assert.strictEqual(zoom.disabled, true, "ampliar desativado com QR escondido");
+    assert.strictEqual(el.querySelector("[data-sfct-qr-escondido]").hidden, false,
+      "aviso de QR escondido aparece");
+    alternar.click();
+    assert.ok(!wrap.classList.contains("sfct-qr-oculto"), "QR de volta");
+    assert.strictEqual(alternar.textContent, "Esconder QR");
+    assert.strictEqual(zoom.disabled, false);
+    // Ampliar abre o overlay centrado; Reduzir fecha e volta ao normal
+    const overlay = el.querySelector("[data-sfct-qr-overlay]");
     zoom.click();
-    assert.ok(el.querySelector("[data-sfct-wrap]").classList.contains("sfct-zoom"));
+    assert.ok(overlay.classList.contains("sfct-aberto"), "overlay aberto");
+    assert.strictEqual(overlay.hidden, false);
     assert.strictEqual(zoom.textContent, "Reduzir QR");
+    assert.strictEqual(zoom.attrs["aria-pressed"], "true");
+    el.querySelector("[data-sfct-zoom-reduzir]").click();
+    assert.ok(!overlay.classList.contains("sfct-aberto"), "reduzir fecha o overlay");
+    assert.strictEqual(overlay.hidden, true);
+    assert.strictEqual(zoom.textContent, "Ampliar QR");
+    assert.strictEqual(zoom.focused, true, "foco volta ao botão ampliar");
+    // Ampliar de novo e fechar pelo Fechar; e pelo toque no fundo
+    zoom.click();
+    el.querySelector("[data-sfct-zoom-close]").click();
+    assert.ok(!overlay.classList.contains("sfct-aberto"), "fechar fecha o overlay");
+    zoom.click();
+    overlay.click({ target: overlay });
+    assert.ok(!overlay.classList.contains("sfct-aberto"), "toque no fundo fecha");
+    assert.ok(!wrap.classList.contains("sfct-zoom"), "sem classe do zoom antigo");
   });
 
   /* ---- RPC ainda não aplicada: erro honesto, sem QR falso ---- */
