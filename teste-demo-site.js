@@ -385,9 +385,9 @@ for (const variant of [{ native: null, label: 'site sem Capacitor' }, { native: 
 
   // Cache/allowlist: chat fora, QR de presença dentro e atualizado.
   const sw = read('sw.js');
-  ok('sw.js: precache sem sf-chat.js, com sf-presenca-qr.js e cache v332',
+  ok('sw.js: precache sem sf-chat.js, com sf-presenca-qr.js e cache v333',
     !sw.includes('sf-chat.js') && sw.includes('"./sf-presenca-qr.js"') &&
-    sw.includes('santa-forca-shell-v332'));
+    sw.includes('santa-forca-shell-v333'));
   // Sem zoom de página (pinça/toque duplo) no app, no site e na demo.
   const indexHtml = read('index.html');
   const tema = read('sf-theme-azul.css');

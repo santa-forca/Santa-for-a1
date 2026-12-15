@@ -309,6 +309,7 @@
       fullName: profile.full_name || "", nickname: profile.nickname || "",
       athleteId: profile.athlete_id || null,
       birthDate: profile.birth_date || "", contact: profile.contact || "",
+      preferences: profile.preferences,
       demo: false
     };
   }
@@ -620,7 +621,7 @@
   // athlete_id) não foi aplicada no banco, o PostgREST rejeita a consulta
   // inteira e ninguém conseguia logar. Recua para as colunas essenciais.
   const PROFILE_SELECTS = [
-    "user_id, role, display_name, full_name, nickname, athlete_id, birth_date, contact",
+    "user_id, role, display_name, full_name, nickname, athlete_id, birth_date, contact, preferences",
     "user_id, role, display_name, full_name, nickname, athlete_id",
     "user_id, role, display_name, full_name, nickname",
     "user_id, role"
@@ -663,7 +664,7 @@
         }
         return { ...data, role };
       }
-      if (attempt < 3) await delay(1000);
+      if (attempt < 3) await delay(400);
     }
     const missing = new Error("A conta foi criada, mas o perfil ainda não apareceu. Verifique o gatilho de profiles.");
     missing.sfPermanent = true;

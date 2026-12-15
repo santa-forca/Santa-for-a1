@@ -214,18 +214,19 @@
   });
   return result;
  }
- let noticeReadsStop=null,noticeReadsTimer=null;
+ let noticeReadsStop=null,noticeReadsTimer=null,noticeReadsSubscribedFor='';
  async function subscribeNoticeReads(){
   const u=window.SF_AUTH_USER;if(!u||u.demo||!window.SF_DATA?.subscribe)return;
-  if(noticeReadsStop){try{noticeReadsStop()}catch(e){}noticeReadsStop=null}
+  if(noticeReadsStop&&noticeReadsSubscribedFor===String(u.id))return; // sf:authenticated + sf:app-auth-ready não duplicam o canal
+  if(noticeReadsStop){try{noticeReadsStop()}catch(e){}noticeReadsStop=null;noticeReadsSubscribedFor=''}
   try{const stop=await window.SF_DATA.subscribe('notice_reads',()=>{clearTimeout(noticeReadsTimer);noticeReadsTimer=setTimeout(()=>{if(window.SF_AUTH_USER?.id===u.id)loadNoticeReads()},400);noticeReadsTimer?.unref?.()});
-   if(window.SF_AUTH_USER?.id===u.id)noticeReadsStop=stop;else if(typeof stop==='function')stop();
+   if(window.SF_AUTH_USER?.id===u.id){noticeReadsStop=stop;noticeReadsSubscribedFor=String(u.id)}else if(typeof stop==='function')stop();
   }catch(e){console.warn('Realtime de lidas indisponível',e?.message||e)}
  }
  window.addEventListener('sf:app-auth-ready',()=>{loadLocalNotifState();loadNoticeReads();subscribeNoticeReads()});
  window.addEventListener('sf:authenticated',()=>{loadLocalNotifState();loadNoticeReads();subscribeNoticeReads()});
  window.addEventListener('sf:signed-out',()=>{
-  if(noticeReadsStop){try{noticeReadsStop()}catch(e){}noticeReadsStop=null}clearTimeout(noticeReadsTimer);
+  if(noticeReadsStop){try{noticeReadsStop()}catch(e){}noticeReadsStop=null}noticeReadsSubscribedFor='';clearTimeout(noticeReadsTimer);
   notifUserKey='';readNoticeIds.clear();dismissedNotifications.clear();notifPrints={};
   noticeReadsLoaded=false;noticeReadsFailed=false;accountNoticeReadCount=null;
   notifBaseline={notices:false,events:false,reminders:false};
