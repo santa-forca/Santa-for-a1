@@ -917,6 +917,11 @@ dialog form{min-width:0}
 <div class="dialog-actions"><button class="secondary-btn" data-close="athleteDialog" type="button">Cancelar</button><button class="primary-btn" type="submit">Salvar atleta</button></div>
 </form>
 </dialog>
+<dialog id="athleteProfileDialog" aria-labelledby="athleteProfileName">
+<div class="dialog-head"><div><p class="eyebrow">PERFIL DO ATLETA</p><h2>Perfil</h2></div><button class="close-btn" data-close="athleteProfileDialog" type="button" aria-label="Fechar perfil">×</button></div>
+<div class="athlete-profile-view" id="athleteProfileView"></div>
+<div class="dialog-actions"><button class="primary-btn" data-close="athleteProfileDialog" type="button">Voltar para a lista</button></div>
+</dialog>
 <dialog id="trainingDialog">
 <form id="trainingForm" method="dialog">
 <div class="dialog-head"><div><p class="eyebrow">AGENDA</p><h2 id="trainingDialogTitle">Novo treinamento</h2></div><button class="close-btn" data-close="trainingDialog" type="button" aria-label="Fechar">×</button></div>
@@ -1054,7 +1059,7 @@ function renderAthletes(){
   const canManage=sfIsAdmin()||!window.SF_AUTH_USER?.role;
   const activeHtml=list.length?list.map(a=>{
     const photo=a.photoUrl||a.photo||"";
-    return `<article class="person-card">${photo?`<img class="avatar athlete-photo" src="${esc(photo)}" alt="Foto de ${esc(a.name)}">`:`<div class="avatar">${esc((a.name||"?").slice(0,1).toUpperCase())}</div>`}<div class="card-main"><strong>${esc(a.name)}</strong><small>${esc(a.position||"Posição não informada")} · Camisa ${a.jerseyNumber!==""&&a.jerseyNumber!=null?esc(a.jerseyNumber):"—"}</small><small>${a.height?esc(a.height)+" cm":"Altura não informada"} · ${a.weight?esc(a.weight)+" kg":"Peso não informado"}</small></div><div class="card-actions"><button class="icon-btn" type="button" data-open-athlete-profile="${esc(a.id)}" aria-label="Abrir perfil completo de ${esc(a.name)}">Perfil</button>${canManage?`<button class="icon-btn athlete-edit-btn" type="button" data-edit-athlete="${esc(a.id)}" aria-label="Editar perfil do atleta" title="Editar perfil">✎</button><button class="icon-btn danger" type="button" data-delete-athlete="${esc(a.id)}" aria-label="Arquivar cadastro" title="Arquivar preserva o histórico">×</button>`:""}</div></article>`;
+    return `<article class="person-card">${photo?`<img class="avatar athlete-photo" src="${esc(photo)}" alt="Foto de ${esc(a.name)}">`:`<div class="avatar">${esc((a.name||"?").slice(0,1).toUpperCase())}</div>`}<div class="card-main"><strong>${esc(a.name)}</strong><small>${esc(a.position||"Posição não informada")} · Camisa ${a.jerseyNumber!==""&&a.jerseyNumber!=null?esc(a.jerseyNumber):"—"}</small><small>${a.height?esc(a.height)+" cm":"Altura não informada"} · ${a.weight?esc(a.weight)+" kg":"Peso não informado"}</small></div><div class="card-actions"><button class="icon-btn" type="button" data-open-athlete-profile="${esc(a.id)}" aria-label="Ver o perfil de ${esc(a.name)}" title="Ver o perfil do atleta">Perfil</button>${canManage?`<button class="icon-btn athlete-edit-btn" type="button" data-edit-athlete="${esc(a.id)}" aria-label="Editar a ficha de ${esc(a.name)}" title="Editar a ficha">✎</button><button class="icon-btn danger" type="button" data-delete-athlete="${esc(a.id)}" aria-label="Arquivar cadastro" title="Arquivar preserva o histórico">×</button>`:""}</div></article>`;
   }).join(""):`<div class="empty-state">${q?"Nenhum atleta encontrado.":"Nenhum atleta cadastrado. Toque em “Novo atleta” para começar."}</div>`;
   const arch=(state.archivedAthletes||[]).filter(a=>(a.name||"").toLowerCase().includes(q));
   const archivedHtml=arch.length?`<div class="panel-head" style="margin-top:18px"><h3>Atletas arquivados</h3></div>`+arch.map(a=>`<article class="person-card">${a.photoUrl||a.photo?`<img class="avatar athlete-photo" src="${esc(a.photoUrl||a.photo)}" alt="Foto de ${esc(a.name)}">`:`<div class="avatar">${esc((a.name||"?").slice(0,1).toUpperCase())}</div>`}<div class="card-main"><strong>${esc(a.name)}</strong><small>Arquivado · histórico preservado</small></div><div class="card-actions"><button class="icon-btn" type="button" data-restore-athlete="${esc(a.id)}">Desarquivar</button>${sfIsAdmin()&&!window.SF_AUTH_USER?.demo?`<button class="icon-btn danger athlete-delete-archived-btn" type="button" data-delete-archived-athlete="${esc(a.id)}" aria-label="Apagar para sempre o perfil arquivado de ${esc(a.name)}" title="Apagar para sempre, sem volta">Apagar</button>`:""}</div></article>`).join(""):"";
@@ -1080,6 +1085,54 @@ async function restoreAthlete(id){
    busca, Realtime). Arquivar/desarquivar com conta conectada continuam sendo
    interceptados antes, na captura, por sf-cloud-app.js (stopImmediatePropagation),
    entao nao ha disparo duplo; sem conta, quem trata e este handler local. */
+
+/* Botão "Perfil": SOMENTE VER o perfil do atleta (foto, apelido,
+   biografia e dados públicos), sem campo editável. Editar a ficha é
+   só o lápis (openAthlete). Os dados do perfil vêm da conta do atleta
+   (profiles.athlete_id) quando existirem; sem conta vinculada ou sem
+   rede, mostra a ficha que o ADM já vê, com estado honesto. E-mail,
+   contato e observações internas NÃO entram nesta tela. */
+let sfAthleteProfileScrollY=null;
+function sfAthleteProfileHtml(a,profile,statusText){
+  const photo=(profile&&profile.photo_data)||a.photoUrl||a.photo||"";
+  const name=(profile&&(profile.full_name||profile.display_name))||a.name||"Atleta";
+  const nickname=profile&&profile.nickname?String(profile.nickname).trim():"";
+  const bio=profile&&profile.bio?String(profile.bio).trim():"";
+  const position=(profile&&profile.position)||a.position||"";
+  const jersey=profile&&profile.jersey_number!=null?profile.jersey_number:(a.jerseyNumber!==""&&a.jerseyNumber!=null?a.jerseyNumber:null);
+  const age=formatAthleteAge(a.birthDate||a.birth_date||"");
+  const cell=(label,value)=>`<div><small>${label}</small><strong>${value?esc(value):"Não informado"}</strong></div>`;
+  return `${photo?`<img class="athlete-profile-photo" src="${esc(photo)}" alt="Foto de ${esc(name)}">`:`<div class="athlete-profile-photo-empty" aria-hidden="true">${esc((name||"?").slice(0,1).toUpperCase())}</div><p class="athlete-profile-empty">Sem foto no perfil.</p>`}<h3 id="athleteProfileName">${esc(name)}</h3>${nickname?`<p class="athlete-profile-nickname">“${esc(nickname)}”</p>`:`<p class="athlete-profile-empty">Sem apelido no perfil.</p>`}${bio?`<p class="athlete-profile-bio">${esc(bio)}</p>`:`<p class="athlete-profile-empty">Sem biografia no perfil.</p>`}<div class="athlete-profile-grid">${cell("Posição",position)}${cell("Camisa",jersey!=null?String(jersey):"")}${cell("Altura",a.height?String(a.height).replace(".",",")+" cm":"")}${cell("Peso",a.weight?String(a.weight).replace(".",",")+" kg":"")}${cell("Categoria",a.category&&a.category!=="A definir"?a.category:"")}${cell("Modalidade",a.modality||"")}${age?cell("Idade",age):""}</div>${statusText?`<p class="athlete-profile-status" role="status">${esc(statusText)}</p>`:""}`;
+}
+async function viewAthleteProfile(a){
+  const dlg=$("athleteProfileDialog"),view=$("athleteProfileView");
+  if(!dlg||!view)return;
+  sfAthleteProfileScrollY=window.scrollY;
+  const online=!!(window.SF_AUTH_USER&&!window.SF_AUTH_USER.demo&&window.SF_DATA?.list);
+  view.innerHTML=sfAthleteProfileHtml(a,null,online?"Buscando o perfil da conta do atleta…":"");
+  if(!dlg.open)dlg.showModal();
+  if(!online)return;
+  const uidAtOpen=window.SF_AUTH_USER.id;
+  try{
+    let rows;
+    try{
+      rows=await window.SF_DATA.list("profiles",{select:"nickname,full_name,display_name,jersey_number,position,bio,photo_data",filters:{athlete_id:a.id},limit:1});
+    }catch(firstError){
+      /* Base antiga sem photo_data: tenta sem a foto antes de desistir. */
+      if(!/photo_data|column/i.test(String(firstError?.message||"")))throw firstError;
+      rows=await window.SF_DATA.list("profiles",{select:"nickname,full_name,display_name,jersey_number,position,bio",filters:{athlete_id:a.id},limit:1});
+    }
+    if(window.SF_AUTH_USER?.id!==uidAtOpen||!dlg.open)return;
+    const profile=Array.isArray(rows)?rows[0]:null;
+    view.innerHTML=sfAthleteProfileHtml(a,profile,profile?"":"Este atleta ainda não tem conta vinculada; mostrando os dados da ficha.");
+  }catch(error){
+    if(window.SF_AUTH_USER?.id!==uidAtOpen||!dlg.open)return;
+    view.innerHTML=sfAthleteProfileHtml(a,null,"Não foi possível buscar o perfil da conta agora; mostrando os dados da ficha.");
+  }
+}
+$("athleteProfileDialog")?.addEventListener("close",()=>{
+  if(sfAthleteProfileScrollY!=null){window.scrollTo(0,sfAthleteProfileScrollY);sfAthleteProfileScrollY=null}
+});
 $("athleteList").addEventListener("click",e=>{
   const profileBtn=e.target.closest?.("[data-open-athlete-profile]");
   const editBtn=e.target.closest?.("[data-edit-athlete]");
@@ -1090,7 +1143,8 @@ $("athleteList").addEventListener("click",e=>{
     const id=(profileBtn||editBtn).dataset.openAthleteProfile||(profileBtn||editBtn).dataset.editAthlete;
     const athlete=state.athletes.find(a=>String(a.id)===String(id));
     if(!athlete){toast("Atleta não encontrado na lista atual. Atualize a tela e tente de novo.");return}
-    openAthlete(athlete);
+    /* Perfil = ver (somente leitura); lápis = editar a ficha. */
+    if(profileBtn)viewAthleteProfile(athlete);else openAthlete(athlete);
     return;
   }
   if(deleteBtn){deleteAthlete(deleteBtn.dataset.deleteAthlete);return}
@@ -1399,6 +1453,19 @@ renderAll();
 #page-athletes .card-main small{line-height:1.45}
 #page-athletes .card-actions .icon-btn{min-height:38px}
 #athleteDialog{max-height:88dvh}
+#athleteProfileDialog{max-height:88dvh}
+.athlete-profile-view{text-align:center}
+.athlete-profile-photo{width:128px;height:128px;border-radius:50%;object-fit:cover;border:3px solid #da030a;display:block;margin:4px auto 14px;background:#111}
+.athlete-profile-photo-empty{width:128px;height:128px;border-radius:50%;border:3px solid #da030a;background:#161616;color:#ff5a62;display:grid;place-items:center;font:600 48px Oswald,sans-serif;margin:4px auto 14px}
+.athlete-profile-view h3{font:600 24px Oswald,sans-serif;margin:0 0 2px;color:#fff;overflow-wrap:anywhere}
+.athlete-profile-nickname{color:#ff5a62;font-weight:700;margin:0 0 12px;overflow-wrap:anywhere}
+.athlete-profile-bio{color:#e8e8e8;line-height:1.6;margin:0 auto 16px;max-width:420px;overflow-wrap:anywhere;white-space:pre-line}
+.athlete-profile-empty{color:#a8a8a8;font-size:12px;margin:0 0 12px}
+.athlete-profile-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;text-align:left;margin-bottom:6px}
+.athlete-profile-grid div{background:#141414;border:1px solid #3a2023;border-radius:12px;padding:11px 13px;min-width:0}
+.athlete-profile-grid small{display:block;color:#ff5a62;font-size:10px;font-weight:800;letter-spacing:1.2px;text-transform:uppercase;margin-bottom:4px}
+.athlete-profile-grid strong{color:#fff;font-size:14px;overflow-wrap:anywhere}
+.athlete-profile-status{color:#a8a8a8;font-size:12px;margin:10px 0 0}
 #athleteDialog .dialog-head{margin-bottom:15px}
 #athleteDialog label{margin-bottom:10px}
 #athleteDialog input,#athleteDialog select,#athleteDialog textarea{min-height:42px;padding:10px}
