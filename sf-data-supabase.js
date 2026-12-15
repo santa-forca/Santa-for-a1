@@ -13,6 +13,17 @@
  *   remove(table, id, idColumn = "id")                      -> Promise<true>
  *   removeWhere(table, filters)                             -> Promise<true>
  *   subscribe(table, callback, filter?, options?)           -> Promise<unsubscribe>
+ *   rpc("sf_score_start"|"sf_score_point"|"sf_score_finish"|"sf_score_cancel", params)                 -> Promise<result>
+ *     Contrato do placar transacional (servidor, outro agente):
+ *     sf_live_score_transition(p_action text, p_game_id uuid,
+ *       p_period text, p_base_home int, p_base_away int,
+ *       p_event_id uuid, p_side text, p_points int) returns jsonb
+ *     p_action: start|point|finish|cancel. A função deve travar a linha
+ *     de games (FOR UPDATE), conferir papel admin, recusar ponto fora de
+ *     "Ao vivo" e devolver {game_id,status,home_score,away_score,
+ *     current_period,live_base_home,live_base_away}. Sem a função no
+ *     banco (PGRST202), o cliente cai para as etapas antigas avisando
+ *     que não houve transação — nunca finge atomicidade.
  *
  * Vínculo de conta: cada operação captura o UID (e o papel, nas escritas
  * de admin) no início e reconfere antes de disparar a consulta — se a
@@ -100,13 +111,52 @@
     if (account()?.role !== captured.role) throw staleSessionError();
   }
 
+  /* Timeout honesto: nenhuma operação fica pendurada para sempre.
+   * Usa abortSignal do PostgREST quando existe; o Promise.race é a
+   * garantia final. Em escrita, timeout NÃO prova que não gravou:
+   * o erro diz isso (SF_TIMEOUT) para ninguém repetir no escuro —
+   * formulários com UUID estável e a fila offline conferem antes. */
+  const READ_TIMEOUT_MS = 20000;
+  const WRITE_TIMEOUT_MS = 30000;
+  function timeoutError(write) {
+    const error = new Error(write
+      ? "Tempo esgotado aguardando o servidor. Não dá para saber se a gravação chegou: confira a lista antes de repetir (o reenvio usa o mesmo identificador quando houver)."
+      : "Tempo esgotado aguardando o servidor. Confira a conexão e tente de novo.");
+    error.code = "SF_TIMEOUT";
+    error.sfDataError = true;
+    error.sfTimeout = true;
+    return error;
+  }
+  async function withTimeout(query, ms, write = false) {
+    let timer = null;
+    let builder = query;
+    try {
+      if (typeof AbortController !== "undefined" && builder && typeof builder.abortSignal === "function") {
+        const controller = new AbortController();
+        builder = builder.abortSignal(controller.signal);
+        timer = setTimeout(() => { try { controller.abort(); } catch { /* idem */ } }, ms);
+      }
+    } catch { /* sem abortSignal: o race abaixo ainda limita a espera */ }
+    try {
+      return await Promise.race([
+        Promise.resolve(builder),
+        new Promise((_, reject) => setTimeout(() => reject(timeoutError(write)), ms))
+      ]);
+    } catch (error) {
+      if (error?.name === "AbortError" || /abort/i.test(String(error?.message || ""))) {
+        throw timeoutError(write);
+      }
+      throw error;
+    } finally { if (timer) clearTimeout(timer); }
+  }
+
   async function client(captured) {
-    if (!window.SF_AUTH?.isConfigured?.()) throw new Error("Conecte o Supabase antes de acessar os dados.");
+    if (!window.SF_AUTH?.isConfigured?.()) throw new Error("Entre na sua conta antes de acessar os dados.");
     if (!account() || account().demo) throw new Error("Entre com uma conta autenticada para acessar dados online.");
     const expected = captured || captureAccount();
     if (expected) assertSameUid(expected);
     const sb = await window.SF_AUTH.getClient();
-    if (!sb || typeof sb.from !== "function") throw new Error("Cliente Supabase indisponível. Recarregue o aplicativo e entre novamente.");
+    if (!sb || typeof sb.from !== "function") throw new Error("Conexão com a conta indisponível. Reabra o aplicativo e entre novamente.");
     if (expected) assertSameUid(expected);
     return sb;
   }
@@ -169,22 +219,17 @@
       /relation .* does not exist|could not find the table/i.test(original);
     let message;
     if (isRls) {
-      message = `${actionLabel} foi negado pelo Supabase (permissão/RLS): ${original} ` +
-        "Confira se a conta tem o papel exigido (administrador para gravar) e se as políticas RLS e grants da tabela foram aplicados no banco.";
+      message = `${actionLabel} não foi permitido para esta conta. ` +
+        "Confira se você entrou com a conta certa (administrador para gravar) e tente de novo.";
     } else if (isMissingTable) {
-      message = `${actionLabel} falhou porque a tabela não existe no Supabase: ${original} ` +
-        "Aplique a migração SQL correspondente antes de usar este recurso.";
+      message = `${actionLabel} ainda não está disponível. ` +
+        "Nada foi alterado; tente de novo mais tarde.";
     } else if (code === "PGRST116") {
-      message = `${actionLabel} não encontrou o registro (inexistente ou ocultado pela RLS): ${original}`;
+      message = `${actionLabel} não encontrou o registro. Ele pode ter sido removido ou não estar disponível para esta conta.`;
     } else {
-      message = `${actionLabel} falhou: ${original}`;
+      message = `${actionLabel} não foi concluído. Confira a conexão e tente de novo.`;
     }
-    const parts = [
-      code ? `Código: ${code}` : "",
-      error?.details ? `Detalhes: ${error.details}` : "",
-      error?.hint ? `Dica: ${error.hint}` : ""
-    ].filter(Boolean);
-    if (parts.length) message += ` (${parts.join(" | ")})`;
+    // Código/detalhes ficam nas propriedades do erro (console), não na tela.
     const wrapped = new Error(message);
     wrapped.sfDataError = true;
     wrapped.code = code;
@@ -198,8 +243,8 @@
 
   function noRowsError(actionLabel, table) {
     const error = new Error(
-      `${actionLabel} em "${table}" não afetou nenhum registro. ` +
-      "O registro pode não existir ou a política RLS pode estar bloqueando esta conta; nada foi alterado."
+      `${actionLabel} não alterou nenhum registro. ` +
+      "O registro pode não existir ou não estar disponível para esta conta; nada foi alterado."
     );
     error.sfDataError = true;
     error.code = "SF_NO_ROWS";
@@ -254,7 +299,7 @@
     clockSyncPromise = (async () => {
       try {
         const startedAt = Date.now();
-        const response = await fetch(`${base}/rest/v1/`, { method: "GET", cache: "no-store" });
+        const response = await withTimeout(fetch(`${base}/rest/v1/`, { method: "GET", cache: "no-store" }), 8000);
         const endedAt = Date.now();
         const serverMs = Date.parse(response.headers.get("date") || "");
         if (!Number.isFinite(serverMs)) return null;
@@ -313,7 +358,7 @@
     const q = buildListQuery(sb, table, options);
     if (!q) return [];
     assertSameUid(captured);
-    const { data, error } = await q.range(offset, offset + limit - 1);
+    const { data, error } = await withTimeout(q.range(offset, offset + limit - 1), READ_TIMEOUT_MS);
     if (error) throw toDataError(error, `Consultar "${table}"`);
     /* Leitura da conta anterior não é entregue à conta nova. */
     assertSameUid(captured);
@@ -368,11 +413,11 @@
     assertRows(rows);
     const sb = await client(captured);
     assertSameAccount(captured);
-    const { data, error } = await sb.from(table).insert(rows).select();
+    const { data, error } = await withTimeout(sb.from(table).insert(rows).select(), WRITE_TIMEOUT_MS, true);
     if (error) throw toDataError(error, `Cadastrar em "${table}"`);
     if (!data || !data.length) {
       throw toDataError(
-        new Error("o banco não devolveu o registro criado (SELECT de retorno bloqueado pela RLS?). Confira a tabela antes de tentar de novo para não duplicar."),
+        new Error("o registro criado não foi confirmado. Confira a lista antes de tentar de novo para não duplicar."),
         `Cadastrar em "${table}"`
       );
     }
@@ -397,7 +442,7 @@
       }
       const sb = await client(captured);
       assertSameAccount(captured);
-      const { data, error } = await sb.from("profiles").update(changes).eq("user_id", id).select();
+      const { data, error } = await withTimeout(sb.from("profiles").update(changes).eq("user_id", id).select(), WRITE_TIMEOUT_MS, true);
       if (error) throw toDataError(error, `Editar "profiles"`);
       if (!data || !data.length) throw noRowsError("Editar o perfil", "profiles");
       return data[0];
@@ -405,7 +450,7 @@
     const captured = assertAdminWrite(table, "editar");
     const sb = await client(captured);
     assertSameAccount(captured);
-    const { data, error } = await sb.from(table).update(changes).eq(idColumn, id).select();
+    const { data, error } = await withTimeout(sb.from(table).update(changes).eq(idColumn, id).select(), WRITE_TIMEOUT_MS, true);
     if (error) throw toDataError(error, `Editar em "${table}"`);
     if (!data || !data.length) throw noRowsError("Editar o registro", table);
     if (data.length > 1) {
@@ -424,11 +469,11 @@
     onConflict.split(",").forEach(column => assertColumn(column.trim(), "Coluna de conflito"));
     const sb = await client(captured);
     assertSameAccount(captured);
-    const { data, error } = await sb.from(table).upsert(rows, { onConflict }).select();
+    const { data, error } = await withTimeout(sb.from(table).upsert(rows, { onConflict }).select(), WRITE_TIMEOUT_MS, true);
     if (error) throw toDataError(error, `Gravar em "${table}"`);
     if (!data || !data.length) {
       throw toDataError(
-        new Error("o banco não devolveu o registro gravado (SELECT de retorno bloqueado pela RLS?). Confira a tabela antes de tentar de novo."),
+        new Error("o registro gravado não foi confirmado. Confira a lista antes de tentar de novo."),
         `Gravar em "${table}"`
       );
     }
@@ -444,7 +489,7 @@
     assertSameAccount(captured);
     // .select() confirma quantas linhas saíram: sem isso, DELETE filtrado
     // pela RLS (0 linhas) parecia sucesso e a tela anunciava a exclusão.
-    const { data, error } = await sb.from(table).delete().eq(idColumn, id).select();
+    const { data, error } = await withTimeout(sb.from(table).delete().eq(idColumn, id).select(), WRITE_TIMEOUT_MS, true);
     if (error) throw toDataError(error, `Excluir de "${table}"`);
     if (!data || !data.length) throw noRowsError("Excluir o registro", table);
     return true;
@@ -461,7 +506,7 @@
     let query = applyFilters(sb.from(table).delete(), Object.fromEntries(entries));
     if (!query) return true; // filtro IN vazio: nada a excluir
     assertSameAccount(captured);
-    const { error } = await query.select();
+    const { error } = await withTimeout(query.select(), WRITE_TIMEOUT_MS, true);
     if (error) throw toDataError(error, `Excluir de "${table}"`);
     return true;
   }
@@ -490,7 +535,7 @@
     const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
     const path = `${folder}/${Date.now()}-${uid()}-${safeName}`;
     assertSameAccount(captured);
-    const { data, error } = await sb.storage.from("sf-team-media").upload(path, file, { contentType: file.type, upsert: false });
+    const { data, error } = await withTimeout(sb.storage.from("sf-team-media").upload(path, file, { contentType: file.type, upsert: false }), 120000, true);
     if (error) throw toDataError(error, "Enviar arquivo para o armazenamento privado");
     return { path: data.path, fileName: file.name, mimeType: file.type, fileSize: file.size };
   }
@@ -501,7 +546,7 @@
     const captured = captureAccount();
     const sb = await client(captured);
     assertSameUid(captured);
-    const { data, error } = await sb.storage.from("sf-team-media").createSignedUrl(path, expiresIn);
+    const { data, error } = await withTimeout(sb.storage.from("sf-team-media").createSignedUrl(path, expiresIn), READ_TIMEOUT_MS);
     if (error) throw toDataError(error, "Gerar link temporário do arquivo");
     /* URL assinada gerada para a conta anterior não vai para a nova. */
     assertSameUid(captured);
@@ -514,7 +559,7 @@
     assertStoragePath(path);
     const sb = await client(captured);
     assertSameAccount(captured);
-    const { error } = await sb.storage.from("sf-team-media").remove([path]);
+    const { error } = await withTimeout(sb.storage.from("sf-team-media").remove([path]), WRITE_TIMEOUT_MS, true);
     if (error) throw toDataError(error, "Remover arquivo do armazenamento privado");
     return true;
   }
@@ -524,10 +569,58 @@
     const captured = captureAccount();
     const sb = await client(captured);
     assertSameUid(captured);
-    const { data, error } = await sb.storage.from("sf-team-media").download(path);
+    const { data, error } = await withTimeout(sb.storage.from("sf-team-media").download(path), 120000);
     if (error) throw toDataError(error, "Baixar arquivo do armazenamento privado");
     assertSameUid(captured);
     return data;
+  }
+
+  /* RPC transacional do placar (contrato no topo). Só esta função é
+   * liberada por aqui; UID/papel conferidos antes de disparar. Função
+   * ausente no banco vira erro SF_RPC_MISSING para o cliente cair nas
+   * etapas antigas sem fingir transação. */
+  async function rpc(name, params = {}) {
+    if (!["sf_score_start","sf_score_point","sf_score_finish","sf_score_cancel"].includes(name)) throw new Error(`RPC não permitida nesta versão: ${String(name)}.`);
+    const captured = assertAdminAccount("alterar o placar ao vivo");
+    const sb = await client(captured);
+    assertSameAccount(captured);
+    if (typeof sb.rpc !== "function") {
+      const e = new Error("Cliente Supabase sem suporte a RPC."); e.code = "SF_RPC_MISSING"; e.sfDataError = true; throw e;
+    }
+    const { data, error } = await withTimeout(sb.rpc(name, params), WRITE_TIMEOUT_MS, true);
+    if (error) {
+      const missing = error.code === "PGRST202" || error.code === "42883" ||
+        /could not find the function|function .* does not exist/i.test(String(error.message || ""));
+      if (missing) {
+        const e = new Error("A função transacional do placar ainda não existe no banco.");
+        e.code = "SF_RPC_MISSING"; e.sfDataError = true; e.cause = error; throw e;
+      }
+      throw toDataError(error, "Alterar o placar ao vivo");
+    }
+    return data;
+  }
+
+  /* Diário local por conta dos registros do núcleo já confirmados na
+   * nuvem (mesma ideia do diário dos módulos): reenvio de formulário
+   * cujo registro foi apagado por outro ADM não recria o registro. */
+  const appliedKeyFor = (uid) => `sf-core-applied-v1:${encodeURIComponent(String(uid))}`;
+  function rememberApplied(table, id) {
+    const captured = captureAccount();
+    if (!captured || !table || !id) return;
+    try {
+      const key = appliedKeyFor(captured.uid);
+      const list = JSON.parse(localStorage.getItem(key) || "[]").filter(x => x !== `${table}:${id}`);
+      list.push(`${table}:${id}`);
+      localStorage.setItem(key, JSON.stringify(list.slice(-500)));
+    } catch { /* diário é proteção extra; a conferência no servidor continua */ }
+  }
+  function wasApplied(table, id) {
+    const captured = captureAccount();
+    if (!captured || !table || !id) return false;
+    try {
+      return JSON.parse(localStorage.getItem(appliedKeyFor(captured.uid)) || "[]")
+        .includes(`${table}:${id}`);
+    } catch { return false; }
   }
 
   /* filter: string do PostgREST ("id=eq.<uuid>") ou
@@ -692,12 +785,10 @@
       }
 
       function realtimeError(status, cause) {
-        const hint = status === "CHANNEL_ERROR"
-          ? ` Verifique se "${table}" está na publicação supabase_realtime e se a política RLS SELECT permite esta conta.`
-          : " Verifique a conexão e tente novamente.";
+        if (cause?.message) console.error("Santa Força: atualizações", table, status, cause.message);
         const error = new Error(
-          `Não foi possível assinar as atualizações de "${table}" (${status})` +
-          `${cause?.message ? `: ${cause.message}` : "."}${hint}`
+          "As atualizações automáticas não conectaram. " +
+          "Verifique a conexão; o aplicativo tenta de novo sozinho."
         );
         error.code = status;
         error.rls = status === "CHANNEL_ERROR";
@@ -741,7 +832,7 @@
         if (!ownerCurrent()) { stopForAccountChange(); return; }
         sbRef = sb;
         if (typeof sb.channel !== "function") {
-          failAttempt(new Error("Cliente Supabase sem suporte a Realtime."), "CHANNEL_ERROR");
+          failAttempt(new Error("Atualizações automáticas indisponíveis neste aparelho."), "CHANNEL_ERROR");
           return;
         }
 
@@ -829,6 +920,7 @@
     list, listAll, serverNowMs, syncServerClock,
     insert, upsert, update, remove, removeWhere,
     uploadPrivate, createSignedUrl, removePrivate, downloadPrivate,
+    rpc, rememberApplied, wasApplied,
     subscribe,
     tables: Object.freeze([...TABLES])
   });

@@ -82,6 +82,7 @@
   // ser substituído por avisos locais de outra conta.
   function getNotices() {
     if (Array.isArray(window.SF_CLOUD_NOTICES)) return objects(window.SF_CLOUD_NOTICES);
+    if (window.SF_AUTH_USER) return []; // conta/demo: nunca aviso local global de outra conta
     return objects(read('sf-notices', []));
   }
 
@@ -102,6 +103,7 @@
     return new Set(Array.isArray(stored) ? stored.filter(k => typeof k === 'string') : []);
   }
   function markNoticesSeen(notices = getNotices()) {
+    if (window.SF_AUTH_USER?.demo) return; // demonstração não grava visto
     // União (não substituição): abrir a central durante o carregamento
     // da nuvem não apaga o que já tinha sido lido.
     const seen = readSeen();
@@ -141,7 +143,7 @@
   // Data local (não UTC): à noite em UTC-3, toISOString() já virou o dia
   // seguinte e o treino de hoje sumia do "próximo treinamento".
   function localToday() {
-    const now = new Date();
+    const now = new Date(window.SF_SERVER_NOW_MS?.() ?? Date.now());
     const pad = n => String(n).padStart(2, '0');
     return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
   }
@@ -169,7 +171,7 @@
     const greeting = $('dashboardGreeting');
     if (!greeting) return;
     const user = window.SF_AUTH_USER || {};
-    const profile = read('sf-profile', {}) || {};
+    const profile = (window.SF_AUTH_USER?.id && !window.SF_AUTH_USER.demo ? read('sf-profile:' + window.SF_AUTH_USER.id, {}) : {}) || {};
     const name = String(
       user.displayName || user.fullName || user.nickname ||
       (user.email ? String(user.email).split('@')[0] : '') ||
@@ -194,7 +196,7 @@
     updateGreeting();
     syncAdminTools();
 
-    const stored = read('santa-forca-demo-v1', { athletes: [], trainings: [], attendance: {} });
+    const stored = window.SF_AUTH_USER ? { athletes: [], trainings: [], attendance: {} } : read('santa-forca-demo-v1:guest', { athletes: [], trainings: [], attendance: {} });
     const data = (window.SF_APP_DATA && typeof window.SF_APP_DATA === 'object')
       ? window.SF_APP_DATA
       : (stored && typeof stored === 'object' ? stored : {});
@@ -266,7 +268,7 @@
         const parsed = parseDateOnly(t.date);
         recent.push({
           sort: sortKey(t.createdAt || t.date),
-          icon: '🏀',
+          icon: '◉',
           title: 'Treinamento programado',
           detail: (t.name || 'Atividade') + (parsed ? ' · ' + parsed.toLocaleDateString('pt-BR') : '')
         });
@@ -334,17 +336,140 @@
   /* ------------------------------------------------------------------ */
   /* Navegação                                                           */
   /* ------------------------------------------------------------------ */
-  function syncNavState() {
+  // Submódulos da Central esportiva mantêm "Modalidades" como item atual.
+  const MODULE_PAGES = new Set(['sports-hub', 'performance', 'assessments',
+    'training-plans', 'exercises', 'lineup', 'live-score', 'competitions',
+    'gallery', 'documents', 'assistant', 'reminders']);
+  const currentPage = () => {
     const active = document.querySelector('.page.active');
-    const current = active ? active.id.replace(/^page-/, '') : '';
-    document.querySelectorAll('#bottomNav [data-page], #sideNav [data-page]').forEach(button => {
-      if (button.dataset.page === current) button.setAttribute('aria-current', 'page');
+    return active ? active.id.replace(/^page-/, '') : '';
+  };
+  // Navegação única: limpa os dois conjuntos (data-page e data-sf-page)
+  // das duas barras e deixa vermelho/aria-current só no item da tela atual.
+  function syncNavState() {
+    const current = currentPage();
+    document.querySelectorAll(
+      '#bottomNav [data-page], #sideNav [data-page], ' +
+      '#bottomNav [data-sf-page], #sideNav [data-sf-page]'
+    ).forEach(button => {
+      const target = button.dataset.page || button.dataset.sfPage;
+      const on = target === current ||
+        (target === 'sports-hub' && MODULE_PAGES.has(current));
+      button.classList.toggle('active', on);
+      if (on) button.setAttribute('aria-current', 'page');
       else button.removeAttribute('aria-current');
       if (button.dataset.page === 'chat') {
         button.setAttribute('aria-expanded', current === 'chat' ? 'true' : 'false');
       }
     });
+    return current;
   }
+
+  /* ------------------------------------------------------------------ */
+  /* Botão voltar: navega dentro do app antes de sair                    */
+  /* Cada troca de tela vira uma entrada no histórico (com a rolagem da  */
+  /* tela anterior); voltar fecha diálogo/painel aberto ou retorna à    */
+  /* tela anterior restaurando a rolagem. Sem o plugin @capacitor/app   */
+  /* no build, quem entrega o voltar do Android é o histórico do        */
+  /* WebView; se o plugin existir, o listener abaixo assume.            */
+  /* ------------------------------------------------------------------ */
+  let navDepth = 0;
+  let navSuppressPush = false;
+  let navLastPage = '';
+  function navRecord(page) {
+    if (!page || page === navLastPage) return;
+    const previous = navLastPage;
+    navLastPage = page;
+    if (!previous || navSuppressPush) return;
+    try {
+      history.replaceState(
+        { sfPage: previous, sfScroll: window.scrollY || 0 }, '');
+      history.pushState({ sfPage: page, sfScroll: 0 }, '');
+      navDepth += 1;
+    } catch { /* histórico indisponível: navegação segue sem voltar interno */ }
+  }
+  function navGoTo(page, scrollY) {
+    navSuppressPush = true;
+    window.__sfNavRestoreY = typeof scrollY === 'number' ? scrollY : 0;
+    try {
+      if (MODULE_PAGES.has(page)) {
+        document.querySelector('[data-sf-page="' + page + '"]')?.click();
+      } else if (typeof window.showPage === 'function') {
+        window.showPage(page);
+        handlePageHooks(page);
+      }
+    } finally {
+      navSuppressPush = false;
+      navLastPage = page;
+      syncNavState();
+    }
+  }
+  function navCloseTopLayer() {
+    const panel = document.querySelector('.sf-panel');
+    if (panel) { window.sfControls?.closeAll?.(); return true; }
+    if (document.querySelector('.sf-modal-overlay, .sf-confirm-overlay')) {
+      document.dispatchEvent(new KeyboardEvent('keydown',
+        { key: 'Escape', bubbles: true, cancelable: true }));
+      return true;
+    }
+    const dialog = document.querySelector('dialog[open]');
+    if (dialog) { dialog.close(); return true; }
+    return false;
+  }
+  window.addEventListener('popstate', event => {
+    const state = event.state || {};
+    // Diálogo/painel aberto consome o voltar (e a entrada é reposta).
+    if (navCloseTopLayer()) {
+      try {
+        history.pushState({ sfPage: navLastPage, sfScroll: 0 }, '');
+        navDepth += 1;
+      } catch { /* idem */ }
+      return;
+    }
+    if (navDepth > 0) navDepth -= 1;
+    const page = state.sfPage || 'dashboard';
+    if (page !== currentPage()) navGoTo(page, state.sfScroll);
+  });
+  // Plugin do Capacitor (se um dia entrar no build): mesmo comportamento.
+  try {
+    const appPlugin = window.Capacitor?.Plugins?.App;
+    appPlugin?.addListener?.('backButton', ({ canGoBack } = {}) => {
+      if (navCloseTopLayer()) return;
+      if (canGoBack || navDepth > 0) history.back();
+      else appPlugin.exitApp?.();
+    });
+  } catch { /* sem plugin: vale o histórico */ }
+  // Observa trocas de tela de qualquer módulo (showPage, data-go,
+  // data-sf-page, navegação programática) p/ barra e histórico únicos.
+  const navObserver = new MutationObserver(mutations => {
+    if (!mutations.some(m => m.target.classList?.contains('page'))) return;
+    const page = syncNavState();
+    if (page) navRecord(page);
+  });
+  const navMain = document.querySelector('main');
+  if (navMain) {
+    navObserver.observe(navMain,
+      { subtree: true, attributes: true, attributeFilter: ['class'] });
+  }
+  try {
+    navLastPage = currentPage() || 'dashboard';
+    history.replaceState({ sfPage: navLastPage, sfScroll: 0 }, '');
+  } catch { /* idem */ }
+  // Teclado do celular: altura visível real p/ o campo do chat não sumir.
+  const syncViewportHeight = () => {
+    const h = window.visualViewport?.height || window.innerHeight;
+    if (h) document.documentElement.style.setProperty('--sf-vvh', h + 'px');
+  };
+  window.visualViewport?.addEventListener('resize', syncViewportHeight);
+  window.visualViewport?.addEventListener('scroll', syncViewportHeight);
+  window.addEventListener('resize', syncViewportHeight);
+  syncViewportHeight();
+  document.addEventListener('focusin', event => {
+    if (event.target?.id === 'chatInput') {
+      setTimeout(() => event.target.scrollIntoView(
+        { block: 'nearest', behavior: 'smooth' }), 250);
+    }
+  });
 
   function handlePageHooks(page) {
     if (page === 'chat') {
@@ -375,8 +500,11 @@
       // em vez de deixar o botão morto.
       document.querySelectorAll('.page').forEach(p =>
         p.classList.toggle('active', p.id === 'page-' + page));
-      document.querySelectorAll('[data-page]').forEach(b =>
-        b.classList.toggle('active', b.dataset.page === page));
+      document.querySelectorAll(
+        '#bottomNav [data-page], #sideNav [data-page], ' +
+        '#bottomNav [data-sf-page], #sideNav [data-sf-page]').forEach(b =>
+        b.classList.toggle('active',
+          (b.dataset.page || b.dataset.sfPage) === page));
     }
     handlePageHooks(page);
     syncNavState();
@@ -424,6 +552,10 @@
       return;
     }
 
+    if (event.target.closest?.('[data-sf-page]')) {
+      queueMicrotask(syncNavState);
+      return;
+    }
     const settingButton = event.target.closest?.('[data-open-setting]');
     if (settingButton) {
       const target = $(settingButton.dataset.openSetting);
@@ -527,7 +659,7 @@
       details.className = 'settings-accordion';
       details.id = 'sfAdminTools';
       details.innerHTML =
-        '<summary class="settings-summary">Gestão administrativa</summary><div class="panel"><p class="eyebrow">GESTÃO DA EQUIPE</p><h3>Gerenciar o projeto</h3><div class="dashboard-shortcut-grid settings-admin-grid"><button type="button" data-go="athletes"><span>♟</span><b>Atletas</b><small>Cadastros e participantes</small></button><button type="button" data-go="trainings"><span>🏀</span><b>Treinamentos</b><small>Agenda e atividades</small></button><button type="button" data-go="attendance"><span>✓</span><b>Frequência</b><small>Lista de presença</small></button><button type="button" data-go="reports"><span>▤</span><b>Relatórios</b><small>Indicadores e exportação</small></button><button type="button" data-go="games"><span>🏆</span><b>Jogos</b><small>Partidas e resultados</small></button><button type="button" data-go="notices"><span>✦</span><b>Comunicados</b><small>Avisos do projeto</small></button></div></div>';
+        '<summary class="settings-summary">Gestão administrativa</summary><div class="panel"><p class="eyebrow">GESTÃO DA EQUIPE</p><h3>Gerenciar o projeto</h3><div class="dashboard-shortcut-grid settings-admin-grid"><button type="button" data-go="athletes"><span>♟</span><b>Atletas</b><small>Cadastros e participantes</small></button><button type="button" data-go="trainings"><span aria-hidden="true">◉</span><b>Treinamentos</b><small>Agenda e atividades</small></button><button type="button" data-go="attendance"><span>✓</span><b>Frequência</b><small>Lista de presença</small></button><button type="button" data-go="reports"><span>▤</span><b>Relatórios</b><small>Indicadores e exportação</small></button><button type="button" data-go="games"><span aria-hidden="true">★</span><b>Jogos</b><small>Partidas e resultados</small></button><button type="button" data-go="notices"><span>✦</span><b>Comunicados</b><small>Avisos do projeto</small></button></div></div>';
       stack.append(details);
       // Botões gerados aqui navegam por conta própria (o data-go global
       // do index também os alcança; a navegação repetida é idempotente).

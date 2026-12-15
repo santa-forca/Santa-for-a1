@@ -320,7 +320,7 @@ for (const variant of [{ native: null, label: 'site sem Capacitor' }, { native: 
   ok('perfil: salvar/editar/foto na demo recusam sem gravar',
     (enh.match(/Demonstração somente leitura/g) || []).length >= 4 &&
     enh.indexOf("$('saveProfile')") < enh.length &&
-    /saveProfile'\)\?\.addEventListener\('click',async\(\)=>\{if\(window\.SF_AUTH_USER\?\.demo\)/.test(enh));
+    /saveProfile'\)\?\.addEventListener\('click',async\(\)=>\{\s*if\(window\.SF_AUTH_USER\?\.demo\)/.test(enh));
   ok('perfil: versão adiada de conta real não grava na chave da demo',
     /deferredCloudProfile&&!profileSaveInFlight&&!window\.SF_AUTH_USER\?\.demo/.test(enh));
   ok('avisos: leituras da demo ficam só em memória',

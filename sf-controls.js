@@ -316,7 +316,9 @@
   function openPanel(node, button, panel) {
     if (openState && openState.node === node) { closePanel(true); return false; }
     closePanel(false);
-    document.body.appendChild(panel);
+    var host = (button.closest && button.closest('dialog[open]')) ||
+      document.querySelector('dialog[open]') || document.body;
+    host.appendChild(panel);
     button.setAttribute('aria-expanded', 'true');
     openState = { node: node, button: button, panel: panel };
     positionPanel();
@@ -349,6 +351,10 @@
   });
   document.addEventListener('keydown', function (e) {
     if (openState && e.key === 'Escape') { e.preventDefault(); closePanel(true); }
+  }, true);
+  document.addEventListener('close', function (e) {
+    if (openState && e.target && e.target.tagName === 'DIALOG' &&
+        e.target.contains(openState.panel)) closePanel(false);
   }, true);
   var repositionQueued = false;
   function queueReposition() {
@@ -837,7 +843,8 @@
   }
 
   /* ================= varredura + MutationObserver ======================= */
-  var SELECTOR = 'select:not([data-sf-native]),' +
+  var SELECTOR = 'input[type="number"]:not([data-sf-native]),' +
+    'select:not([data-sf-native]),' +
     'input[type="date"]:not([data-sf-native]),' +
     'input[type="time"]:not([data-sf-native]),' +
     'input[type="datetime-local"]:not([data-sf-native]),' +
@@ -848,7 +855,15 @@
     if (node.hasAttribute && node.hasAttribute('data-sf-native')) return;
     node._sfEnhanced = true;
     try {
-      if (node.tagName === 'SELECT') enhanceSelect(node);
+      if (node.type === 'number') {
+        var step = parseFloat(node.getAttribute('step'));
+        if (!node.getAttribute('inputmode')) {
+          node.setAttribute('inputmode',
+            (step && step % 1 !== 0) ? 'decimal' : 'numeric');
+        }
+        node.classList.add('sf-number');
+      }
+      else if (node.tagName === 'SELECT') enhanceSelect(node);
       else if (node.type === 'file') enhanceFile(node);
       else enhanceDateTime(node);
     } catch (e) {
@@ -858,6 +873,12 @@
   }
   function scan(root) {
     if (!root || root.nodeType !== 1 && root !== document) return;
+    // Sem balão nativo: todo formulário é conferido por validateSubmit.
+    if (root.tagName === 'FORM') root.noValidate = true;
+    if (root.querySelectorAll) {
+      Array.prototype.forEach.call(root.querySelectorAll('form'),
+        function (f) { f.noValidate = true; });
+    }
     if (root !== document && root.matches && root.matches(SELECTOR)) enhance(root);
     if (root.querySelectorAll) {
       Array.prototype.forEach.call(root.querySelectorAll(SELECTOR), enhance);
@@ -891,10 +912,57 @@
       childList: true, subtree: true,
       attributes: true, attributeFilter: ['disabled']
     });
+    document.addEventListener('submit', validateSubmit, true);
+    document.addEventListener('invalid', function (e) {
+      e.preventDefault();
+    }, true);
     // reset de formulário restaura valores sem passar pelo setter
     document.addEventListener('reset', function (e) {
       setTimeout(function () { refresh(e.target); }, 0);
     }, true);
+  }
+  function validationMessage(field) {
+    var label = labelText(field) || 'Este campo';
+    var v = field.validity || {};
+    if (v.valueMissing) return 'Preencha “' + label + '” para continuar.';
+    if (v.typeMismatch && field.type === 'email')
+      return 'Confira “' + label + '”: o e-mail parece incompleto.';
+    if (v.patternMismatch) return 'Confira “' + label + '”: use o formato pedido no campo.';
+    if (v.tooShort) return '“' + label + '” está curto demais.';
+    if (v.rangeUnderflow || v.rangeOverflow)
+      return 'Confira “' + label + '”: o valor está fora do permitido.';
+    if (v.stepMismatch) return 'Confira “' + label + '”: ajuste o valor.';
+    return 'Confira “' + label + '” para continuar.';
+  }
+  function validateSubmit(e) {
+    var form = e.target;
+    if (!form || form.tagName !== 'FORM' || form.noValidate) return;
+    // O balão nativo nunca aparece: a conferência é nossa, em pt-BR.
+    form.noValidate = true;
+    var fields = Array.prototype.slice.call(
+      form.querySelectorAll('input, select, textarea'));
+    var invalid = fields.filter(function (f) {
+      return !f.disabled && f.type !== 'hidden' && f.willValidate &&
+        !f.checkValidity();
+    });
+    fields.forEach(function (f) {
+      f.classList.toggle('sf-invalid-field', invalid.indexOf(f) !== -1);
+      var proxy = f.closest && f.closest('.sf-ctl');
+      var btn = proxy && proxy.querySelector('.sf-ctl-btn');
+      if (btn) btn.classList.toggle('sf-invalid', invalid.indexOf(f) !== -1);
+    });
+    if (!invalid.length) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    var field = invalid[0];
+    var message = validationMessage(field);
+    var focusField = function () {
+      var proxy = field.closest && field.closest('.sf-ctl');
+      var btn = proxy && proxy.querySelector('.sf-ctl-btn');
+      (btn || field).focus();
+    };
+    if (window.sfAlert) window.sfAlert(message).then(focusField);
+    else focusField();
   }
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init);
@@ -996,7 +1064,7 @@
       }
     }
     document.addEventListener('keydown', onKey, true);
-    document.body.appendChild(overlay);
+    (document.querySelector('dialog[open]') || document.body).appendChild(overlay);
     // ação destrutiva: foco inicial no Cancelar (evita toque acidental)
     (danger && isConfirm ? buttons[0] : okBtn).focus();
   }
@@ -1055,7 +1123,7 @@
       ok.onclick=function(){done(input.value);};
       overlay.addEventListener('click',function(e){if(e.target===overlay)done(null);});
       document.addEventListener('keydown',onKey,true);
-      row.append(cancel,ok);box.append(title,input,row);overlay.append(box);document.body.append(overlay);
+      row.append(cancel,ok);box.append(title,input,row);overlay.append(box);(document.querySelector('dialog[open]')||document.body).append(overlay);
       setTimeout(function(){input.focus();},30);
     });
   };

@@ -9,6 +9,13 @@
  * mensagem NÃO aparece na tela e o texto/anexo ficam no campo para tentar
  * de novo — com o MESMO id de cliente (pendingId por conversa), para a
  * tentativa repetida não duplicar a mensagem nem o anexo no servidor.
+ * O pendingId (só id + resumo do rascunho, sem o texto) fica persistido
+ * por conta neste aparelho até o servidor confirmar: fechar o app depois
+ * de uma resposta perdida e reenviar o mesmo rascunho reaproveita o id.
+ * A conversa individual é só entre o atleta e o administrador que atende
+ * (o mais antigo, regra do servidor): a lista do atleta mostra uma única
+ * entrada da administração, nunca os demais ADMs como se abrissem outra
+ * conversa, e nenhuma direta alheia é listada/aberta pelo cliente.
  * Mensagem nova chega por Realtime (SF_DATA.subscribe em
  * public.messages, filtrado pela RLS) com o app aberto; ao reabrir, o
  * histórico é recarregado do servidor.
@@ -31,6 +38,15 @@
  * last_read entre aparelhos exigiria coluna nova no servidor
  * (ex.: conversation_members.last_read_at/last_read_id + RPC), que NÃO é
  * fingida aqui.
+ *
+ * Anexos órfãos: se o upload sobe e o INSERT falha de forma definitiva
+ * (permissão/validação), o cliente remove o arquivo. Em falha ambígua
+ * (rede/resposta perdida), troca de conta no meio do upload ou rascunho
+ * abandonado depois do upload, o arquivo pode ficar sem mensagem que o
+ * referencie — removê-lo às cegas poderia apagar o anexo de uma mensagem
+ * que chegou ao servidor. A limpeza segura desses casos é no servidor
+ * (objetos chat/... sem linha em messages, após uma folga de tempo);
+ * ela não é fingida no cliente.
  */
 (() => {
   "use strict";
@@ -65,7 +81,7 @@
   /* minutesAgo: só para ordenar/exibir como conversa de hoje. */
   const DEMO_MESSAGES = [
     { id: "demo-msg-grupo-1", conversation_id: DEMO_GROUP_ID, sender_id: DEMO_ADMIN_ID,
-      minutesAgo: 95, body: "Boa tarde, equipe! (exemplo) Treino hoje às 19h, não atrasem. 🏀" },
+      minutesAgo: 95, body: "Boa tarde, equipe! (exemplo) Treino hoje às 19h, não atrasem." },
     { id: "demo-msg-grupo-2", conversation_id: DEMO_GROUP_ID, sender_id: DEMO_ATHLETE_ID,
       minutesAgo: 90, body: "Presença confirmada! (exemplo)" },
     { id: "demo-msg-grupo-3", conversation_id: DEMO_GROUP_ID, sender_id: DEMO_SELF_ID,
@@ -135,6 +151,23 @@
     });
     return sortMessages([...kept, ...(rows || [])]);
   }
+  /* Janela mais recente (refresh sem paginar): páginas antigas já
+     carregadas só são mantidas se encostam na janela nova (alguma
+     mensagem atual dentro/depois do início dela). Se chegaram mais de
+     uma página de mensagens novas enquanto a pessoa estava fora, manter
+     as antigas criaria um buraco inalcançável no meio (o cursor de
+     paginação é a mensagem mais antiga carregada): nesse caso as
+     antigas saem da memória e voltam pelo "carregar anteriores", sem
+     trecho do histórico sumir em silêncio. */
+  function mergeLatestWindow(current, rows, hasMore, arrivedIds) {
+    const overlaps = !hasMore || !rows?.length ||
+      (current || []).some(m => cmpCursor(m, rows[rows.length - 1]) >= 0);
+    return replaceHistory(current, rows, {
+      complete: !hasMore,
+      keepBefore: overlaps && hasMore && rows.length ? rows[rows.length - 1] : null,
+      keepIds: arrivedIds
+    });
+  }
   /* direct_key do servidor: "direct:<student>:<admin>". */
   function otherFromDirectKey(directKey, uid) {
     const parts = String(directKey || "").split(":");
@@ -166,7 +199,17 @@
   }
   function applyRealtimeEvent(list, payload) {
     if (!payload) return list || [];
-    if (payload.eventType === "INSERT" || payload.eventType === "UPDATE") {
+    if (payload.eventType === "INSERT") {
+      return mergeMessage(list, payload.new);
+    }
+    if (payload.eventType === "UPDATE") {
+      /* Editar/excluir mensagem antiga que NÃO está na janela carregada
+         não pode inseri-la sozinha no topo da lista: ela viraria o
+         cursor de paginação e todo o histórico entre ela e a janela
+         atual ficaria inalcançável ("some" o meio da conversa). Fora da
+         janela, o conteúdo certo chega ao paginar/recarregar. */
+      if (!payload.new?.id ||
+          !(list || []).some(m => m.id === payload.new.id)) return list || [];
       return mergeMessage(list, payload.new);
     }
     if (payload.eventType === "DELETE" && payload.old && payload.old.id) {
@@ -198,18 +241,114 @@
   }
   function friendlyError(error, action) {
     if (isMissingBackend(error)) {
-      return "O chat online ainda não foi ativado no servidor (migração MIGRACAO-CHAT-REAL.sql pendente). " +
-        "Nada foi enviado.";
+      return "O chat online ainda não está disponível. Nada foi enviado.";
     }
-    const msg = String(error?.message || error || "erro desconhecido").trim();
+    const msg = String(error?.message || error || "").trim();
+    // Erro cru do servidor não vai para a tela; fica no console.
+    if (!msg || /supabase|\brls\b|\.sql|postgrest|pgrst|relation .* does not exist|row-level|permission denied|violates|bucket/i.test(msg)) {
+      if (msg) console.error("Santa Força: chat", msg);
+      return `${action}. Confira a conexão e tente de novo.`;
+    }
     return `${action}: ${msg}`;
+  }
+
+  /* Chaves locais sempre escopadas pela conta dona: rascunho, cursor e
+     envio pendente de uma conta nunca aparecem para outra neste aparelho. */
+  const lastReadKey = uid => `sf-chat-last-read:v1:${uid}`;
+  const draftsKey = uid => `sf-chat-drafts:v1:${uid}`;
+  const pendingKey = uid => `sf-chat-pending:v1:${uid}`;
+  /* Resumo do rascunho (texto+anexo) sem guardar o texto: dois hashes
+     independentes sobre a mesma entrada; serve só para reconhecer "é o
+     mesmo rascunho" ao reabrir o app e reaproveitar o pendingId. */
+  function pendingFingerprint(text, file) {
+    const raw = [String(text || ""), file?.name || "", file?.size || 0,
+      file?.lastModified || 0, file?.type || ""].join("\n");
+    let h1 = 0x811c9dc5, h2 = 5381;
+    for (let i = 0; i < raw.length; i++) {
+      const c = raw.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+      h2 = (Math.imul(h2, 33) ^ c) >>> 0;
+    }
+    return `${raw.length}:${h1.toString(36)}:${h2.toString(36)}`;
+  }
+  /* Envio pendente vindo do localStorage só vale com conversa/id UUID e
+     resumo no formato esperado; qualquer outra coisa é descartada. */
+  function parsePendingStore(raw) {
+    const out = {};
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+    Object.entries(raw).forEach(([conv, entry]) => {
+      if (UUID_RE.test(conv) && entry && UUID_RE.test(String(entry.id || "")) &&
+          /^\d+:[a-z0-9]+:[a-z0-9]+$/.test(String(entry.fingerprint || ""))) {
+        out[conv] = { id: entry.id, fingerprint: entry.fingerprint };
+      }
+    });
+    return out;
+  }
+  /* Linha já existente com o pendingId: "success" = este envio já chegou
+     (resposta perdida/edição em outro aparelho) e não deve duplicar;
+     "deleted" = chegou e foi excluída depois — reenviar preso no mesmo
+     id nunca funcionaria (a exclusão zera o body), então o reenvio ganha
+     id novo; null = não é este envio. */
+  function existingSendOutcome(existing, payload) {
+    if (!existing || existing.conversation_id !== payload.conversation_id ||
+        existing.sender_id !== payload.sender_id) return null;
+    return existing.deleted_at ? "deleted" : "success";
+  }
+  /* INSERT recusado de forma definitiva (permissão, validação, FK,
+     backend ausente): a mensagem certamente não entrou, então remover o
+     anexo já enviado é seguro. Erro de rede/timeout é ambíguo e fica de
+     fora — o anexo é reaproveitado na nova tentativa. */
+  function isDefinitiveInsertError(error) {
+    const code = String(error?.code || "");
+    /* 42501 (permissão) fica de fora: a linha pode existir mas estar
+       invisível pela RLS, e o anexo pertencer a ela. */
+    return ["23503", "23514", "22001", "42P01",
+      "PGRST202", "PGRST204", "PGRST205"].includes(code) ||
+      isMissingBackend(error);
+  }
+  /* Lista da aba Conversas: ADM vê cada atleta; atleta vê UMA entrada da
+     administração (quem atende é o ADM mais antigo, decidido no
+     servidor) — listar todos os ADMs prometia conversas que o clique
+     não abre. O nome de quem atende aparece ao abrir a conversa. */
+  function directContactsForList(contacts, admin) {
+    const list = Array.isArray(contacts) ? contacts : [];
+    if (admin) return list;
+    if (!list.length) return [];
+    return [{ user_id: null, role: "admin", aggregate: true,
+      display_name: "Administração do Santa Força",
+      searchText: ["administração", "administrador",
+        ...list.map(c => displayName(c))].join(" ").toLowerCase() }];
+  }
+  /* Teclado virtual: quanto da tela continua visível e quanto o teclado
+     ocupa embaixo, para o campo de escrever/confirmar não ficar escondido. */
+  function keyboardMetrics(innerHeight, viewportHeight, viewportOffsetTop) {
+    const visible = Math.max(0, Number(viewportHeight) || 0);
+    const covered = Math.max(0,
+      (Number(innerHeight) || 0) - visible - (Number(viewportOffsetTop) || 0));
+    return { open: covered > 80, visibleHeight: visible, keyboardHeight: covered };
+  }
+  /* Limite da paginação dito na tela (nada de histórico cortado em
+     silêncio): quantas estão carregadas e se há anteriores/busca parcial. */
+  function paginationLabel(loadedCount, hasMore, searching) {
+    const n = Number(loadedCount) || 0;
+    if (!n) return "";
+    const base = n === 1 ? "1 mensagem carregada" : `${n} mensagens carregadas`;
+    if (hasMore) {
+      return searching
+        ? `${base} · a busca vale só para elas; carregue as anteriores para buscar mais`
+        : `${base} · há mensagens anteriores`;
+    }
+    return `${base} · início da conversa`;
   }
 
   const testApi = { GROUP_ID, DEMO_GROUP_ID, DEMO_DIRECT_ID, DEMO_ADMIN_ID,
     buildDemoMessages, displayName, sortMessages, mergeMessage,
     applyRealtimeEvent, attachmentMime, validateAttachment, isMissingBackend,
-    cmpCursor, isAfterCursor, replaceHistory, otherFromDirectKey, badgeText,
-    validCursor };
+    cmpCursor, isAfterCursor, replaceHistory, mergeLatestWindow,
+    otherFromDirectKey, badgeText, validCursor, lastReadKey, draftsKey,
+    pendingKey, pendingFingerprint, parsePendingStore, existingSendOutcome,
+    isDefinitiveInsertError, directContactsForList, keyboardMetrics,
+    paginationLabel };
 
   const $ = id => document.getElementById(id);
   const els = {
@@ -269,6 +408,7 @@
     sending: false,
     loading: false,
     loadError: "",
+    loadErrorRetry: null,   // ação do "tentar novamente" do aviso de erro
     realtimeOk: null,       // null = ligando, true/false
     unsubscribe: null,
     realtimeSubscribing: false, // assinatura inicial em andamento
@@ -313,6 +453,24 @@
     .sf-attachment-error{display:flex;align-items:center;gap:8px;flex-wrap:wrap;
       color:#fca5a5;font-size:12px}
     .sf-attachment-error .sf-chat-more{margin:0}
+    .sf-chat-error{display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+      border:1px solid #da030a;background:#111111;color:#ffffff;
+      border-radius:12px;padding:10px 12px;font-size:12px;line-height:1.5}
+    .sf-chat-error .sf-chat-more{margin:0 0 0 auto}
+    .sf-chat-page-info{text-align:center;font-size:11px;color:#c9c9c9}
+    /* Interface do chat não seleciona texto ao segurar o dedo; só o texto
+       da mensagem e os campos de digitar selecionam. */
+    #chatWindow{user-select:none;-webkit-user-select:none}
+    #chatWindow .chat-message p,#chatWindow input{
+      user-select:text;-webkit-user-select:text}
+    /* Teclado virtual aberto: a janela encolhe para a área visível e o
+       campo de escrever/confirmar fica acima do teclado. */
+    #chatWindow.sf-chat-keyboard{
+      max-height:calc(var(--sf-chat-vvh,100dvh) - 12px)!important;
+      bottom:calc(var(--sf-chat-kb,0px) + 6px)!important}
+    #page-chat #chatWindow.sf-chat-keyboard{
+      height:calc(var(--sf-chat-vvh,100dvh) - 12px)!important;
+      min-height:0!important}
     #navChat{position:relative}`;
   document.head.append(style);
 
@@ -370,9 +528,9 @@
     if (!acc || acc.demo) throw new Error("Entre com uma conta autenticada para usar o chat.");
     const expected = session || { uid: acc.id, generation: state.sessionGeneration };
     if (acc.id !== expected.uid) throw staleSessionError();
-    if (!window.SF_AUTH?.getClient) throw new Error("Cliente Supabase indisponível. Recarregue o aplicativo.");
+    if (!window.SF_AUTH?.getClient) throw new Error("Conexão com a conta indisponível. Reabra o aplicativo.");
     const sb = await window.SF_AUTH.getClient();
-    if (!sb?.from) throw new Error("Cliente Supabase indisponível. Recarregue o aplicativo.");
+    if (!sb?.from) throw new Error("Conexão com a conta indisponível. Reabra o aplicativo.");
     /* getClient é assíncrono: se a conta trocou no meio, este cliente
        já responde pela sessão nova — não entrega para a operação antiga. */
     assertCurrentSession(expected);
@@ -423,9 +581,8 @@
     return state.contacts;
   }
 
-  /* ---------- persistência local por conta (last_read + rascunhos) ---------- */
-  const lastReadKey = uid => `sf-chat-last-read:v1:${uid}`;
-  const draftsKey = uid => `sf-chat-drafts:v1:${uid}`;
+  /* ---------- persistência local por conta (last_read, rascunhos e
+     envio pendente — sempre sob a chave da conta dona) ---------- */
   function readLocalJson(key) {
     try {
       const value = JSON.parse(localStorage.getItem(key) || "{}");
@@ -447,6 +604,23 @@
         state.draftsByConv.set(conv, text);
       }
     });
+    /* Envio pendente sobrevive a fechar o app: reenviar o mesmo rascunho
+       reaproveita o id e não duplica mensagem/anexo se a resposta da
+       tentativa anterior só se perdeu. */
+    state.pendingIds.clear();
+    Object.entries(parsePendingStore(readLocalJson(pendingKey(uid))))
+      .forEach(([conv, entry]) => state.pendingIds.set(conv,
+        { id: entry.id, fingerprint: entry.fingerprint, uid }));
+  }
+  function persistPending() {
+    if (!state.startedFor || isDemo() || account()?.id !== state.startedFor) return;
+    const store = {};
+    state.pendingIds.forEach((entry, conv) => {
+      if (entry.uid === state.startedFor) {
+        store[conv] = { id: entry.id, fingerprint: entry.fingerprint };
+      }
+    });
+    writeLocalJson(pendingKey(state.startedFor), store);
   }
   function persistLastRead() {
     /* Só persiste sob a conta dona do estado em memória. */
@@ -692,12 +866,9 @@
     let merged;
     if (!older) {
       /* Janela mais recente substitui: apagada no servidor some da tela;
-         páginas antigas já carregadas (antes da janela) ficam. */
-      merged = replaceHistory(current, rows, {
-        complete: !hasMore,
-        keepBefore: hasMore && rows.length ? rows[rows.length - 1] : null,
-        keepIds: arrivedDuring
-      });
+         páginas antigas já carregadas ficam só se encostam na janela
+         (mergeLatestWindow evita buraco inalcançável no meio). */
+      merged = mergeLatestWindow(current, rows, hasMore, arrivedDuring);
       /* Sem página anterior no servidor, não há "carregar anteriores",
          mesmo que páginas antigas estivessem em memória (foram apagadas). */
       state.hasMoreByConv.set(conversationId, hasMore);
@@ -831,12 +1002,12 @@
   }
 
   const signedUrlKey = (uid, path) => `${uid}:${path}`;
-  async function signedUrl(path, session) {
+  async function signedUrl(path, session, { force = false } = {}) {
     const expected = session || captureSession();
     if (!expected) throw staleSessionError();
     const key = signedUrlKey(expected.uid, path);
     const cached = state.signedUrls.get(key);
-    if (cached && cached.uid === expected.uid &&
+    if (!force && cached && cached.uid === expected.uid &&
         Date.now() - cached.at < 50 * 60 * 1000) return cached.url;
     const sb = await client(expected);
     assertCurrentSession(expected);
@@ -887,6 +1058,28 @@
            inofensivo; a tela atual tem o próprio holder.) */
         if (!isCurrentSession(session)) return;
         holder.innerHTML = "";
+        /* Abrir anexo (PDF/TXT/imagem) renova o link assinado na hora do
+           clique: o link da renderização pode ter vencido com a conversa
+           aberta, e clicar nele só mostrava erro do servidor. A janela é
+           aberta já no clique (sem bloqueio de pop-up) e recebe o link
+           novo; se a renovação falhar, volta o erro com nova tentativa. */
+        const openFresh = event => {
+          event?.preventDefault();
+          /* Sem "noopener" aqui: com ele window.open devolve null e o
+             link renovado não teria onde abrir. O opener é cortado já. */
+          const win = window.open("about:blank", "_blank");
+          if (win) win.opener = null;
+          signedUrl(message.attachment_path, session, { force: true })
+            .then(fresh => {
+              if (!isCurrentSession(session)) { win?.close(); return; }
+              if (win) win.location.href = fresh;
+              else window.open(fresh, "_blank", "noopener");
+            })
+            .catch(error => {
+              win?.close();
+              if (!isStaleSession(error, session)) showError();
+            });
+        };
         if (isImage) {
           const img = document.createElement("img");
           img.alt = message.attachment_name || "Imagem anexada";
@@ -896,7 +1089,7 @@
               signedUrlKey(session.uid, message.attachment_path));
             showError();
           };
-          img.onclick = () => window.open(url, "_blank", "noopener");
+          img.onclick = openFresh;
           img.src = url;
           holder.append(img);
         } else {
@@ -904,6 +1097,7 @@
           const wrap = document.createElement("div");
           const link = document.createElement("a");
           link.href = url; link.target = "_blank"; link.rel = "noopener";
+          link.onclick = openFresh;
           link.textContent = message.attachment_name || "Abrir arquivo";
           const small = document.createElement("small");
           small.textContent = "Arquivo do servidor · link temporário";
@@ -916,6 +1110,23 @@
       });
     };
     load();
+  }
+
+  /* Aviso de erro de carga COM o histórico/lista já carregados embaixo:
+     falhar ao recarregar nunca esconde o que a pessoa já estava lendo. */
+  function loadErrorBanner() {
+    const el = document.createElement("div");
+    el.className = "sf-chat-error";
+    el.setAttribute("role", "status");
+    const span = document.createElement("span");
+    span.textContent = state.loadError;
+    const retry = document.createElement("button");
+    retry.type = "button"; retry.className = "sf-chat-more";
+    retry.textContent = state.loading ? "Tentando de novo…" : "Tentar novamente";
+    retry.disabled = state.loading;
+    retry.onclick = () => (state.loadErrorRetry || refreshCurrent)();
+    el.append(span, retry);
+    return el;
   }
 
   /* scroll: "auto" (padrão) só desce se já estava no fim — mensagem nova
@@ -947,21 +1158,24 @@
       : state.conversationTitle.toUpperCase();
     box.append(title);
 
-    if (state.loading && !(state.messagesByConv.get(state.conversationId) || []).length) {
+    const all = state.messagesByConv.get(state.conversationId) || [];
+    const q = String(els.search?.value || "").trim().toLowerCase();
+    if (state.loading && !all.length && !state.loadError) {
       const el = document.createElement("div");
       el.className = "chat-empty"; el.textContent = "Carregando mensagens…";
       box.append(el); return;
     }
-    if (state.loadError) {
-      const el = document.createElement("div");
-      el.className = "chat-empty";
-      const p = document.createElement("p"); p.textContent = state.loadError;
-      const retry = document.createElement("button");
-      retry.type = "button"; retry.className = "secondary-btn"; retry.textContent = "Tentar novamente";
-      retry.onclick = () => refreshCurrent();
-      el.append(p, retry); box.append(el); return;
-    }
+    /* Erro de carga vira aviso com nova tentativa; o histórico já
+       carregado continua visível embaixo (antes ele sumia da tela). */
+    if (state.loadError && !isDemo()) box.append(loadErrorBanner());
 
+    if (!isDemo() && all.length && state.hasMoreByConv.has(state.conversationId)) {
+      const info = document.createElement("div");
+      info.className = "sf-chat-page-info";
+      info.textContent = paginationLabel(all.length,
+        !!state.hasMoreByConv.get(state.conversationId), !!q);
+      box.append(info);
+    }
     if (state.hasMoreByConv.get(state.conversationId)) {
       const more = document.createElement("button");
       more.type = "button"; more.className = "sf-chat-more";
@@ -977,6 +1191,8 @@
             renderMessages({ scroll: "keep" });
           }
         } catch (error) {
+          more.disabled = false;
+          more.textContent = "Tentar carregar mensagens anteriores de novo";
           if (!isStaleSession(error, session)) {
             toast(friendlyError(error, "Não foi possível carregar mensagens anteriores"));
           }
@@ -985,8 +1201,6 @@
       box.append(more);
     }
 
-    const q = String(els.search?.value || "").trim().toLowerCase();
-    const all = state.messagesByConv.get(state.conversationId) || [];
     const visible = q ? all.filter(m =>
       String(m.body || "").toLowerCase().includes(q) ||
       displayName(state.profiles.get(m.sender_id)).toLowerCase().includes(q)) : all;
@@ -994,7 +1208,9 @@
     if (!visible.length) {
       const el = document.createElement("div");
       el.className = "chat-empty";
-      el.textContent = q
+      el.textContent = state.loadError && !all.length && !isDemo()
+        ? "As mensagens não carregaram agora. Toque em tentar novamente."
+        : q
         ? (isDemo() ? "Nenhuma mensagem de exemplo corresponde à busca."
                     : "Nenhuma mensagem carregada corresponde à busca.")
         : isDemo() ? "Nenhuma mensagem de exemplo aqui."
@@ -1101,27 +1317,31 @@
     const hint = document.createElement("p");
     hint.className = "form-hint";
     hint.textContent = isAdmin()
-      ? "Conversas individuais com cada atleta. Somente você e o atleta veem a conversa."
-      : "Conversa individual somente entre você e a administração do Santa Força.";
+      ? "Conversas individuais com cada atleta. Em cada conversa, somente você e aquele atleta veem o que é dito."
+      : "Conversa individual somente entre você e o administrador que atende: só vocês dois veem o que é dito aqui.";
     list.append(hint);
 
-    if (state.loadError) {
-      const el = document.createElement("div");
-      el.className = "empty-state"; el.textContent = state.loadError;
-      list.append(el); return;
-    }
+    /* Erro ao recarregar não esconde os contatos já carregados. */
+    if (state.loadError) list.append(loadErrorBanner());
     if (!state.contactsLoaded) {
       const el = document.createElement("div");
-      el.className = "empty-state"; el.textContent = "Carregando contatos…";
+      el.className = "empty-state";
+      el.textContent = state.loadError
+        ? "Os contatos não carregaram agora. Toque em tentar novamente."
+        : "Carregando contatos…";
       list.append(el); return;
     }
     const q = String(els.search?.value || "").trim().toLowerCase();
-    const contacts = state.contacts.filter(c =>
-      !q || displayName(c).toLowerCase().includes(q));
+    /* Atleta: uma entrada só da administração (directContactsForList);
+       ADM: um item por atleta. */
+    const contacts = directContactsForList(state.contacts, isAdmin())
+      .filter(c => !q || (c.searchText || displayName(c).toLowerCase()).includes(q));
     if (!contacts.length) {
       const el = document.createElement("div");
       el.className = "empty-state";
-      el.textContent = isAdmin()
+      el.textContent = q
+        ? "Nenhuma conversa corresponde à busca."
+        : isAdmin()
         ? "Nenhum atleta com conta ainda. Quando um atleta se cadastrar, ele aparece aqui."
         : "Nenhuma conta de administrador encontrada no servidor.";
       list.append(el); return;
@@ -1136,11 +1356,19 @@
       const texts = document.createElement("span");
       const b = document.createElement("b"); b.textContent = name;
       const small = document.createElement("small");
-      small.textContent = contact.role === "admin" ? "Administrador · conversa individual" : "Atleta · conversa individual";
+      small.textContent = contact.aggregate
+        ? "Administrador que atende · conversa individual · só você e ele veem"
+        : contact.role === "admin" ? "Administrador · conversa individual" : "Atleta · conversa individual";
       texts.append(b, small);
       btn.append(avatar, texts);
-      const convId = state.otherConv.get(contact.user_id);
-      const unread = convId ? (state.unreadByConv.get(convId) || 0) : 0;
+      const convId = contact.user_id ? state.otherConv.get(contact.user_id) : null;
+      /* Entrada única do atleta: não lidas da conversa direta dele
+         (todas as não-grupo conhecidas são essa conversa). */
+      const unread = contact.aggregate
+        ? [...state.unreadByConv.entries()]
+            .filter(([id]) => id !== GROUP_ID)
+            .reduce((sum, [, n]) => sum + n, 0)
+        : convId ? (state.unreadByConv.get(convId) || 0) : 0;
       if (unread && !chatNotifyMuted()) {
         const badge = document.createElement("span");
         badge.className = "sf-direct-unread";
@@ -1154,9 +1382,18 @@
   }
 
   function render(opts = {}) {
-    document.querySelectorAll("[data-chat-tab]").forEach(b =>
-      b.classList.toggle("active",
-        (b.dataset.chatTab === "group") === (state.mode === "group")));
+    /* Abas com papel de aba de verdade (leitor de tela + setas do
+       teclado), sem mudar o visual: aria-selected acompanha o modo e só
+       a aba ativa entra na ordem do Tab. */
+    document.querySelectorAll("[data-chat-tab]").forEach(b => {
+      const active = (b.dataset.chatTab === "group") === (state.mode === "group");
+      b.classList.toggle("active", active);
+      b.setAttribute("role", "tab");
+      b.setAttribute("aria-selected", active ? "true" : "false");
+      b.tabIndex = active ? 0 : -1;
+      b.parentElement?.setAttribute("role", "tablist");
+      b.parentElement?.setAttribute("aria-label", "Conversas do chat");
+    });
     els.directList.hidden = state.mode !== "direct-list";
     const demo = isDemo();
     const acc = account();
@@ -1239,9 +1476,10 @@
         assertCurrentSession(expected);
         await refreshUnreadCounts(undefined, expected);
         assertCurrentSession(expected);
-        state.loadError = "";
+        state.loadError = ""; state.loadErrorRetry = null;
       } catch (error) {
         if (!isStaleSession(error, expected)) {
+          state.loadErrorRetry = null;
           state.loadError = friendlyError(error, "Não foi possível carregar os contatos");
         }
       } finally {
@@ -1256,13 +1494,14 @@
       if (mode === "group") await rpc("sf_ensure_group_conversation", {}, expected);
       await loadConversation(conversationId, { session: expected });
       assertCurrentSession(expected);
-      state.loadError = "";
+      state.loadError = ""; state.loadErrorRetry = null;
       /* Só marca lida se a conversa está sendo vista de verdade (app em
          primeiro plano e chat aberto nela). Carregar em segundo plano
          — ex.: ao entrar no app — não apaga o badge. */
       markReadIfViewing(conversationId);
     } catch (error) {
       if (!isStaleSession(error, expected)) {
+        state.loadErrorRetry = null;
         state.loadError = friendlyError(error, "Não foi possível carregar as mensagens");
       }
     } finally {
@@ -1335,10 +1574,13 @@
             const id = queue.shift();
             try {
               await loadConversation(id, { session });
-              if (id === state.conversationId) state.loadError = "";
+              if (id === state.conversationId) {
+                state.loadError = ""; state.loadErrorRetry = null;
+              }
             } catch (error) {
               if (isStaleSession(error, session)) throw error;
               if (id === state.conversationId && state.mode !== "direct-list") {
+                state.loadErrorRetry = null;
                 state.loadError = friendlyError(error,
                   "Não foi possível carregar as mensagens");
               }
@@ -1369,6 +1611,7 @@
     state.conversationId = isDemo() ? DEMO_GROUP_ID : GROUP_ID;
     state.conversationTitle = isDemo() ? "Grupo geral (exemplo)" : "Grupo geral";
     state.otherUserId = null;
+    state.loadError = ""; state.loadErrorRetry = null; // erro da tela anterior não vaza para esta
     restoreDraft();
     render({ scroll: "bottom" });
     if (!isDemo()) refreshCurrent();
@@ -1377,6 +1620,7 @@
     if (account()?.demo && !state.demoActive) startDemo();
     leaveConversation();
     state.mode = "direct-list";
+    state.loadError = ""; state.loadErrorRetry = null; // erro da tela anterior não vaza para esta
     restoreDraft();
     render();
     if (!isDemo()) refreshCurrent();
@@ -1390,7 +1634,7 @@
       state.conversationId = DEMO_DIRECT_ID;
       state.otherUserId = DEMO_ADMIN_ID;
       state.conversationTitle = "Administração (exemplo)";
-      state.loadError = "";
+      state.loadError = ""; state.loadErrorRetry = null;
       restoreDraft();
       render({ scroll: "bottom" });
       return;
@@ -1412,13 +1656,14 @@
       state.conversationTitle = row.other_name ||
         displayName(state.profiles.get(row.other_user_id));
       registerConversation(row.conversation_id, row.other_user_id);
-      state.loadError = "";
+      state.loadError = ""; state.loadErrorRetry = null;
       restoreDraft();
       render({ scroll: "bottom" });
       await refreshCurrent(session);
     } catch (error) {
       if (!isStaleSession(error, session)) {
         state.loadError = friendlyError(error, "Não foi possível abrir a conversa individual");
+        state.loadErrorRetry = () => openDirect(otherUserId);
         toast(state.loadError);
         render();
       }
@@ -1451,7 +1696,10 @@
     state.editingId = null;
     state.editingConv = null;
     const submit = els.form.querySelector('button[type="submit"]');
-    if (submit) submit.textContent = "➤";
+    if (submit) {
+      submit.textContent = "➤";
+      submit.setAttribute("aria-label", "Enviar mensagem");
+    }
   }
   function beginEdit(message) {
     if (isDemo()) { toast(DEMO_TOAST); return; }
@@ -1468,7 +1716,10 @@
       ? state.editDrafts.get(message.id) : (message.body || "");
     els.input.focus();
     const submit = els.form.querySelector('button[type="submit"]');
-    if (submit) submit.textContent = "✓";
+    if (submit) {
+      submit.textContent = "✓";
+      submit.setAttribute("aria-label", "Confirmar edição da mensagem");
+    }
     toast("Edite o texto e confirme no botão de envio.");
   }
   async function deleteMessage(message) {
@@ -1476,7 +1727,8 @@
     const session = captureSession();
     if (!session) { toast("Entre com sua conta para usar o chat."); return; }
     const confirmFn = typeof window.sfConfirm === "function"
-      ? window.sfConfirm : msg => Promise.resolve(window.confirm(msg));
+      ? window.sfConfirm
+      : () => { toast("Confirmação indisponível no momento. Reabra o aplicativo e tente de novo."); return Promise.resolve(false); };
     if (!(await confirmFn("Excluir esta mensagem para todos?"))) return;
     /* A confirmação pode atravessar uma troca de conta: não exclui
        mensagem da conta anterior já sob a conta nova. */
@@ -1540,10 +1792,13 @@
      rascunho (texto+anexo) for o mesmo; só é limpo após sucesso. Se a
      pessoa mudar o texto/anexo depois de uma falha, é outro rascunho e
      ganha outro id — a tentativa anterior, se tiver chegado ao servidor,
-     continua sendo aquela mensagem, sem ser reescrita em silêncio. */
+     continua sendo aquela mensagem, sem ser reescrita em silêncio.
+     O pendente é persistido por conta (id + resumo do rascunho) ANTES do
+     envio: fechar o app com a resposta perdida não perde o id, e ao
+     reabrir o mesmo rascunho (texto restaurado; anexo reselecionado)
+     reaproveita o id em vez de duplicar mensagem/anexo. */
   function pendingMessageId(conversationId, text, file, uid) {
-    const fingerprint = [text, file?.name || "", file?.size || 0,
-      file?.lastModified || 0, file?.type || ""].join("\n");
+    const fingerprint = pendingFingerprint(text, file);
     const pending = state.pendingIds.get(conversationId);
     /* Id pendente é da conta que começou o envio: outra conta com o
        mesmo rascunho ganha id próprio (não colide com o da anterior). */
@@ -1552,12 +1807,26 @@
     }
     const id = newId();
     state.pendingIds.set(conversationId, { id, fingerprint, uid });
+    persistPending();
     return id;
   }
   function clearPendingMessageId(conversationId, id) {
     if (state.pendingIds.get(conversationId)?.id === id) {
       state.pendingIds.delete(conversationId);
+      persistPending();
     }
+  }
+  /* Reenvio cuja tentativa anterior chegou e foi excluída: o pendente
+     passa a apontar para o id novo antes da nova tentativa (persistido),
+     para uma nova resposta perdida continuar idempotente. */
+  function replacePendingMessageId(conversationId, oldId, uid) {
+    const pending = state.pendingIds.get(conversationId);
+    const id = newId();
+    if (pending?.id === oldId && pending.uid === uid) {
+      state.pendingIds.set(conversationId, { ...pending, id });
+      persistPending();
+    }
+    return id;
   }
   function isDuplicateError(error) {
     return String(error?.code || "") === "23505" ||
@@ -1575,7 +1844,8 @@
      deleted_at). Anexo: caminho determinístico derivado do id da
      mensagem; upload repetido do mesmo rascunho encontra o arquivo já
      lá (sem policy de UPDATE no bucket, upsert não é opção) e segue. */
-  async function sendMessage(text, conversationId, file, messageId, session) {
+  async function sendMessage(text, conversationId, file, messageId, session,
+      retriedAfterDelete = false) {
     const expected = session || captureSession();
     if (!expected) throw staleSessionError();
     const uid = expected.uid;
@@ -1617,18 +1887,43 @@
     /* Só procura a linha existente se ainda for a mesma conta: sob outra
        conta a leitura não enxerga esta mensagem (RLS) e não decide nada. */
     if (!isCurrentSession(expected)) throw error;
+    let existing = null;
     try {
-      const { data: existing } = await sb.from("messages")
+      const { data } = await sb.from("messages")
         .select("id,conversation_id,sender_id,body,attachment_path,attachment_mime,attachment_name,created_at,edited_at,deleted_at")
         .eq("id", id).maybeSingle();
-      if (existing && existing.conversation_id === payload.conversation_id &&
-          existing.sender_id === payload.sender_id &&
-          existing.body === payload.body &&
-          (existing.attachment_path || null) === (payload.attachment_path || null) &&
-          !existing.deleted_at) {
-        return existing;
-      }
+      existing = data || null;
     } catch { /* sem leitura agora: devolve o erro original do insert */ }
+    const outcome = existingSendOutcome(existing, payload);
+    if (outcome === "success") return existing;
+    if (outcome === "deleted" && !retriedAfterDelete) {
+      /* A tentativa anterior chegou e a mensagem foi excluída depois
+         (body zerado): insistir no mesmo id prendia o rascunho para
+         sempre. É um envio novo, com id novo persistido como pendente;
+         o anexo antigo da mensagem excluída é removido ao final, se
+         ainda estiver lá. */
+      const freshId = replacePendingMessageId(conversationId, id, uid);
+      const saved = await sendMessage(text, conversationId, file, freshId,
+        expected, true);
+      if (existing.attachment_path &&
+          existing.attachment_path !== saved.attachment_path &&
+          isCurrentSession(expected)) {
+        try {
+          await sb.storage.from(BUCKET).remove([existing.attachment_path]);
+        } catch { /* órfão restante: limpeza é do servidor (ver topo) */ }
+      }
+      return saved;
+    }
+    /* Recusa definitiva sem linha gravada: o anexo enviado nesta
+       tentativa não pertence a mensagem nenhuma e é removido já.
+       Falha ambígua mantém o arquivo para a nova tentativa reaproveitar
+       o mesmo caminho determinístico. */
+    if (!existing && attachment && isDefinitiveInsertError(error) &&
+        isCurrentSession(expected)) {
+      try {
+        await sb.storage.from(BUCKET).remove([attachment.attachment_path]);
+      } catch { /* órfão restante: limpeza é do servidor (ver topo) */ }
+    }
     throw error;
   }
 
@@ -1702,7 +1997,10 @@
       /* Enviou sob a conta antiga e a conta trocou depois: a mensagem é
          da conta antiga; nada dela entra na tela/rascunho da nova. */
       if (!isCurrentSession(session)) return;
+      /* Limpa o pendente original e também o id novo, se o reenvio após
+         exclusão trocou o id no caminho (saved.id). */
       clearPendingMessageId(conversationId, messageId);
+      clearPendingMessageId(conversationId, saved.id);
       const list = state.messagesByConv.get(saved.conversation_id) || [];
       state.messagesByConv.set(saved.conversation_id, mergeMessage(list, saved));
       /* Só limpa o que foi enviado: texto/anexo novos digitados durante
@@ -1723,7 +2021,7 @@
         state.draftsByConv.delete(conversationId);
         persistDrafts();
       }
-      state.loadError = "";
+      state.loadError = ""; state.loadErrorRetry = null;
       render({ scroll: "bottom" });
     } catch (error) {
       /* Nada de mensagem falsa: texto, anexo e pendingId permanecem —
@@ -1760,13 +2058,60 @@
     toast("Anexo pronto. Toque em enviar para mandar ao servidor.");
   });
 
-  document.querySelectorAll("[data-chat-tab]").forEach(btn => {
+  const chatTabs = [...document.querySelectorAll("[data-chat-tab]")];
+  chatTabs.forEach((btn, index) => {
     btn.disabled = false;
     btn.addEventListener("click", () =>
       btn.dataset.chatTab === "group" ? openGroup() : openDirectList());
+    btn.addEventListener("keydown", event => {
+      const target = event.key === "ArrowRight" ? chatTabs[(index + 1) % chatTabs.length]
+        : event.key === "ArrowLeft"
+          ? chatTabs[(index - 1 + chatTabs.length) % chatTabs.length]
+        : event.key === "Home" ? chatTabs[0]
+        : event.key === "End" ? chatTabs[chatTabs.length - 1] : null;
+      if (!target) return;
+      event.preventDefault();
+      target.focus();
+      target.click();
+    });
   });
+  els.attach.setAttribute("aria-label", "Anexar arquivo ou imagem");
   els.newDirect?.addEventListener("click", openDirectList);
   els.search?.addEventListener("input", () => render());
+
+  /* Teclado virtual não pode esconder o campo de escrever/confirmar
+     (inclusive confirmar a correção de uma mensagem): com o campo focado,
+     a janela do chat encolhe para a área visível (visualViewport) e o
+     formulário é trazido para a vista; ao desfocar, volta ao tamanho
+     normal. Sem visualViewport, pelo menos rola o campo para a vista. */
+  function adjustForKeyboard() {
+    const focused = document.activeElement === els.input;
+    const vv = window.visualViewport;
+    if (!focused || !vv) {
+      els.window.classList.remove("sf-chat-keyboard");
+      return;
+    }
+    const metrics = keyboardMetrics(window.innerHeight, vv.height, vv.offsetTop);
+    if (!metrics.open) {
+      els.window.classList.remove("sf-chat-keyboard");
+      return;
+    }
+    els.window.style.setProperty("--sf-chat-vvh", `${metrics.visibleHeight}px`);
+    els.window.style.setProperty("--sf-chat-kb", `${metrics.keyboardHeight}px`);
+    els.window.classList.add("sf-chat-keyboard");
+    requestAnimationFrame(() =>
+      els.form.scrollIntoView({ block: "end", behavior: "auto" }));
+  }
+  els.input.addEventListener("focus", () => {
+    adjustForKeyboard();
+    setTimeout(adjustForKeyboard, 350); // animação do teclado
+    if (!window.visualViewport) {
+      setTimeout(() => els.form.scrollIntoView({ block: "end" }), 350);
+    }
+  });
+  els.input.addEventListener("blur", () =>
+    setTimeout(adjustForKeyboard, 80));
+  window.visualViewport?.addEventListener("resize", adjustForKeyboard);
   /* Abrir a página do chat recarrega o histórico e marca lida somente a
      conversa aberta — e somente se ela está visível em primeiro plano. */
   const onOpenChat = () => setTimeout(() => {
@@ -1951,8 +2296,9 @@
     state.contacts = [];
     state.contactsLoaded = false;
     state.unreadByConv.clear();
-    /* last_read/rascunhos persistem no aparelho por conta (não apaga no
-       logout); só a cópia em memória sai, para outra conta não herdar. */
+    /* last_read/rascunhos/envio pendente persistem no aparelho por conta
+       (não apaga no logout nem ao fechar o app); só a cópia em memória
+       sai, para outra conta não herdar — a dona relê ao entrar. */
     state.lastReadByConv.clear();
     state.joinedAtByConv.clear();
     state.draftsByConv.clear();
@@ -1966,7 +2312,7 @@
        sequência de uma carga da conta nova. */
     state.recountTimers.forEach(t => clearTimeout(t));
     state.recountTimers.clear();
-    state.loadError = "";
+    state.loadError = ""; state.loadErrorRetry = null;
     state.realtimeOk = null;
     els.input.value = "";
     cancelEdit(); renderChip(); renderBadge();
@@ -2046,7 +2392,7 @@
     state.conversationId = DEMO_GROUP_ID;
     state.conversationTitle = "Grupo geral (exemplo)";
     state.otherUserId = null;
-    state.loadError = "";
+    state.loadError = ""; state.loadErrorRetry = null;
     els.input.value = "";
     render({ scroll: "bottom" });
   }

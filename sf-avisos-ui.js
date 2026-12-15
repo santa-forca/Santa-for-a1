@@ -49,6 +49,7 @@
 
   function loadStore() {
     storeKey = "sf-avisos-ui:v1:" + identity();
+    if (window.SF_AUTH_USER?.demo) { store = emptyStore(); return store; }
     try {
       const raw = JSON.parse(localStorage.getItem(storeKey));
       store = raw && typeof raw === "object" ? { ...emptyStore(), ...raw } : emptyStore();
@@ -65,6 +66,7 @@
     return store;
   }
   function saveStore() {
+    if (window.SF_AUTH_USER?.demo) return; // demonstração não grava visto neste aparelho
     try { localStorage.setItem(storeKey, JSON.stringify(store)); } catch { /* badge segue em memória */ }
   }
   loadStore();
@@ -119,7 +121,7 @@
   }
 
   const todayKey = () => {
-    const d = new Date();
+    const d = new Date(window.SF_SERVER_NOW_MS?.() ?? Date.now());
     return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("-");
   };
   const isUpcoming = (t) => !t.date || t.date >= todayKey();
@@ -307,8 +309,11 @@
       box = document.createElement("div");
       box.id = "sfAvisosToasts";
       box.setAttribute("aria-live", "polite");
-      document.body.append(box);
     }
+    // Com diálogo aberto, o aviso entra nele (camada superior), senão
+    // ficaria atrás do diálogo e o atleta não veria.
+    const host = document.querySelector("dialog[open]") || document.body;
+    if (box.parentElement !== host) host.append(box);
     return box;
   }
 

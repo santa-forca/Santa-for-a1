@@ -23,12 +23,13 @@
   }
   // Confirmação no padrão do app (window.sfConfirm, quando existir) com
   // fallback para o confirm() nativo. Aceita retorno booleano ou Promise.
-  async function sfConfirm(message) {
+  async function sfConfirm(message, options) {
     if (typeof window.sfConfirm === "function") {
-      try { return !!(await window.sfConfirm(message)); }
+      try { return !!(await window.sfConfirm(message, options)); }
       catch (error) { console.warn("Santa Força: sfConfirm falhou, usando confirm nativo", error); }
     }
-    return window.confirm(message);
+    toast("Confirmação indisponível no momento. Reabra o aplicativo e tente de novo.");
+    return false;
   }
   let busy = false;
   let loadQueued = false;
@@ -322,7 +323,7 @@
       anchorEl.after(el);
     }
     el.innerHTML = events.map(e =>
-      `<div class="sf-today-banner-item"><strong>🏀 ${escHtml(e.label)}</strong>${e.meta ? `<span>${escHtml(e.meta)}</span>` : ""}</div>`
+      `<div class="sf-today-banner-item"><strong>${escHtml(e.label)}</strong>${e.meta ? `<span>${escHtml(e.meta)}</span>` : ""}</div>`
     ).join("");
   }
   const todayToastPending = new Set();
@@ -387,6 +388,33 @@
   // Fotos das fichas: link assinado temporário por atleta (mesmo caminho da
   // carga inicial). Falha de foto não derruba a lista: fica sem foto e avisa
   // no console, como já acontecia no loadCloudState.
+  let athletePhotoTimer = null;
+  function scheduleAthletePhotoRenewal(ownerId) {
+    clearTimeout(athletePhotoTimer);
+    // URL assinada vale 1h: renova aos 55min (e na volta à aba, abaixo)
+    // para a foto da ficha não quebrar com o app aberto.
+    athletePhotoTimer = setTimeout(async () => {
+      if (window.SF_AUTH_USER?.id !== ownerId || window.SF_AUTH_USER?.demo) return;
+      const appState = state();
+      if (!appState) return;
+      const all = [...(appState.athletes || []), ...(appState.archivedAthletes || [])];
+      if (!all.some(a => a.photoPath)) return;
+      await withAthletePhotoUrls(all);
+      if (window.SF_AUTH_USER?.id !== ownerId) return;
+      renderSharedViews();
+      scheduleAthletePhotoRenewal(ownerId);
+    }, 55 * 60 * 1000);
+    athletePhotoTimer?.unref?.();
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden || !window.SF_AUTH_USER || window.SF_AUTH_USER.demo) return;
+    const appState = state();
+    const all = [...(appState?.athletes || []), ...(appState?.archivedAthletes || [])];
+    if (all.some(a => a.photoPath && !a.photoUrl)) {
+      withAthletePhotoUrls(all).then(() => renderSharedViews()).catch(() => {});
+    }
+  });
+
   async function withAthletePhotoUrls(athletes) {
     return Promise.all(athletes.map(async athlete => {
       if (!athlete.photoPath || !window.SF_DATA?.createSignedUrl) return athlete;
@@ -452,6 +480,7 @@
     if (!window.SF_AUTH_USER || window.SF_AUTH_USER.id !== account.id) return;
     appState.athletes = split.active;
     appState.archivedAthletes = split.archived;
+    scheduleAthletePhotoRenewal(account.id);
     setModuleStatus("athletes", "ready", null);
     renderSharedViews();
     window.dispatchEvent(new CustomEvent("sf:athletes-updated", { detail: { count: appState.athletes.length, truncated, eventType: payload?.eventType || null } }));
@@ -642,7 +671,13 @@
 
   function failMessage(error, fallback) {
     const msg = String(error?.message || "").trim();
-    return msg ? `${fallback} ${msg}` : fallback;
+    // Erro cru do servidor (nome de tecnologia/tabela/código) nunca vai
+    // para a tela do atleta: fica só no console, p/ diagnóstico do ADM.
+    if (!msg || /supabase|\brls\b|\.sql|postgrest|pgrst|relation .* does not exist|row-level|permission denied|violates/i.test(msg)) {
+      if (msg) console.error("Santa Força:", msg);
+      return fallback;
+    }
+    return `${fallback} ${msg}`;
   }
 
   function ageFromBirthDate(value) {
@@ -720,14 +755,14 @@
   }
 
   async function listRemote(table, options = {}) {
-    if (!window.SF_DATA) throw new Error("A camada de dados Supabase não foi carregada.");
+    if (!window.SF_DATA) throw new Error("A conexão com a conta não foi carregada. Reabra o aplicativo.");
     return window.SF_DATA.list(table, options);
   }
   // Lista principal SEM teto silencioso: pagina até o fim (SF_DATA.listAll)
   // e devolve {rows, truncated}. Sem listAll (camada antiga), list() já
   // pagina e expõe rows.truncated.
   async function listRemoteAll(table, options = {}) {
-    if (!window.SF_DATA) throw new Error("A camada de dados Supabase não foi carregada.");
+    if (!window.SF_DATA) throw new Error("A conexão com a conta não foi carregada. Reabra o aplicativo.");
     if (typeof window.SF_DATA.listAll === "function") {
       const paged = await window.SF_DATA.listAll(table, options);
       noteTruncation(table, paged.truncated, paged.rows.length);
@@ -818,7 +853,7 @@
     if (window.sfUIv2?.refresh) window.sfUIv2.refresh();
     renderGamesContainerState();
     renderNoticesContainerState();
-    banner("Conectando ao Supabase e carregando os dados compartilhados…", "info");
+    banner("Conectando à sua conta e carregando os dados do projeto…", "info");
 
     try {
       const student = account.role === "student";
@@ -841,6 +876,7 @@
         if (!window.SF_AUTH_USER || window.SF_AUTH_USER.id !== loadUid) return;
         appState.athletes = split.active;
         appState.archivedAthletes = split.archived;
+        scheduleAthletePhotoRenewal(loadUid);
         setModuleStatus("athletes", "ready", null);
       } else {
         appState.athletes = [];
@@ -913,7 +949,7 @@
       }
       cancelCloudRetry(true);
       if (truncatedTables().length) banner(`Dados sincronizados, mas estas listas passaram do limite de leitura e mostram só os registros mais recentes: ${truncatedTables().map(t => TRUNCATED_LABELS[t] || t).join(", ")}. Há registros mais antigos na nuvem.`, "error");
-      else banner(`Dados sincronizados com o Supabase. ${student ? (account.athleteId ? "Você está vendo sua ficha e frequência, além dos conteúdos compartilhados." : "Sua conta está ativa. Agenda, jogos e comunicados compartilhados estão disponíveis; a ficha e a frequência aparecerão quando houver identificação.") : "Tudo sincronizado."}`, "success");
+      else banner(`Dados sincronizados. ${student ? (account.athleteId ? "Você está vendo sua ficha e frequência, além dos conteúdos compartilhados." : "Sua conta está ativa. Agenda, jogos e comunicados compartilhados estão disponíveis; a ficha e a frequência aparecerão quando houver identificação.") : "Tudo sincronizado."}`, "success");
       // Globais já atualizados ANTES do evento: quem escuta (sininho)
       // lê a lista desta carga, nunca a vazia da tentativa anterior.
       window.SF_CLOUD_TRAININGS = appState.trainings;
@@ -921,6 +957,7 @@
       startAllRealtime();
       checkTodayEvents();
     } catch (error) {
+      if (!window.SF_AUTH_USER || window.SF_AUTH_USER.id !== loadUid) return; // conta nova não é limpa por erro da anterior
       window.SF_CLOUD_READY = false;
       appState.athletes = [];
       appState.trainings = [];
@@ -938,7 +975,7 @@
       if (window.sfEnhancements?.setCloudData) window.sfEnhancements.setCloudData({ trainings: [], games: [], notices: [], notifications: [] });
       if (typeof window.SF_APP_REFRESH === "function") window.SF_APP_REFRESH();
       window.dispatchEvent(new CustomEvent("sf:cloud-failed", { detail: { message: error?.message || "Falha de sincronização" } }));
-      banner(failMessage(error, "Não foi possível carregar os dados compartilhados. O aplicativo não exibirá o cache local como se fosse a base oficial e tenta de novo sozinho quando a conexão voltar. Verifique a sessão, o esquema e as políticas RLS do Supabase."), "error");
+      banner(failMessage(error, "Não foi possível carregar os dados do projeto. O aplicativo não mostrará dados antigos como se fossem atuais e tenta de novo sozinho quando a conexão voltar."), "error");
       console.error("Santa Força: falha ao carregar dados do Supabase", error);
       if (window.SF_AUTH_USER?.id === loadUid) scheduleCloudRetry(loadUid);
     } finally {
@@ -946,11 +983,18 @@
     }
   }
 
-  function requireAdmin() {
+  const MODULE_LABELS = { athletes: "atletas", trainings: "treinos", attendance: "chamada", games: "jogos", notices: "comunicados" };
+  function requireAdmin(modules = []) {
     const account = window.SF_AUTH_USER;
     if (!account || account.demo) throw new Error("Entre com a conta de administrador para publicar. Nenhum dado foi enviado.");
     if (!isAdmin()) throw new Error(`Somente o administrador pode publicar. Sua conta está como ${account.role === "student" ? "atleta" : (account.role || "sem papel definido")}; nenhum dado foi enviado.`);
-    if (!window.SF_CLOUD_READY) throw new Error("Os dados do Supabase ainda não foram carregados. Aguarde a sincronização e tente novamente; nenhum dado foi enviado.");
+    if (!window.SF_CLOUD_READY) throw new Error("Os dados do projeto ainda não foram carregados. Aguarde a sincronização e tente novamente; nenhum dado foi enviado.");
+    // Carga parcial não libera escrita sobre elenco/lista incompleta:
+    // cada gravação exige o(s) módulo(s) dela confirmado(s) na nuvem.
+    const pending = modules.filter(name => window.SF_MODULE_STATUS[name]?.status !== "ready");
+    if (pending.length) {
+      throw new Error(`A carga de ${pending.map(name => MODULE_LABELS[name] || name).join(", ")} ainda não foi confirmada na nuvem (carga parcial). Aguarde a sincronização completa e tente de novo; nada foi enviado para não gravar sobre uma lista incompleta.`);
+    }
   }
 
   // Idempotência de cadastro novo: o UUID nasce no cliente e fica no
@@ -970,13 +1014,59 @@
   }
   function pendingIdFor(form) {
     if (!form?.dataset) return newClientUuid();
+    const owner = String(window.SF_AUTH_USER?.id || "");
+    // Pendência de formulário é da conta que começou: troca de conta
+    // (ou logout) descarta id/foto/tentativa em vez de reaproveitar.
+    if (form.dataset.sfPendingOwner !== owner) {
+      delete form.dataset.sfPendingId;
+      delete form.dataset.sfPendingAttempted;
+      delete form.dataset.sfPendingPhotoPath;
+      delete form.dataset.sfPendingPhotoKey;
+      delete form.dataset.sfPendingPhotoFor;
+      form.dataset.sfPendingOwner = owner;
+    }
     if (!CLIENT_UUID_RE.test(form.dataset.sfPendingId || "")) {
       form.dataset.sfPendingId = newClientUuid();
+      delete form.dataset.sfPendingAttempted;
     }
     return form.dataset.sfPendingId;
   }
   function clearPendingId(form) {
-    if (form?.dataset) delete form.dataset.sfPendingId;
+    if (form?.dataset) {
+      delete form.dataset.sfPendingId;
+      delete form.dataset.sfPendingAttempted;
+      delete form.dataset.sfPendingOwner;
+    }
+  }
+  /* Anti-ressurreição fora da fila: na 1ª tentativa marca o formulário;
+   * no reenvio, confere o servidor antes do upsert. Se o registro já
+   * esteve na nuvem (diário) ou a tentativa anterior pode ter chegado
+   * e agora ele não existe, outro ADM pode ter apagado — recriar em
+   * silêncio é proibido. O id é descartado: salvar de novo, já avisado,
+   * cria um registro novo de propósito. */
+  function noteCreateFailure(form, error) {
+    // Recusa com código do servidor = não gravou: retry livre.
+    // Rede/timeout = pode ter gravado: mantém a marca anti-ressurreição.
+    if (form?.dataset && error?.code && error.code !== "SF_TIMEOUT") {
+      delete form.dataset.sfPendingAttempted;
+    }
+  }
+  async function guardCreateRetry(table, form, pendingId, label) {
+    if (!pendingId) return;
+    const attempted = form?.dataset?.sfPendingAttempted === "1";
+    if (attempted || window.SF_DATA?.wasApplied?.(table, pendingId)) {
+      const rows = await window.SF_DATA.list(table, { filters: { id: pendingId }, limit: 1 });
+      const existing = rows && rows[0];
+      if (!existing) {
+        clearPendingId(form);
+        throw new Error(`Este ${label} não está mais na nuvem: ele pode ter sido apagado por outro administrador depois da tentativa anterior, então não foi recriado automaticamente. Confira a lista; se quiser cadastrar de novo, salve outra vez.`);
+      }
+      if (existing.archived_at) {
+        clearPendingId(form);
+        throw new Error(`Este ${label} foi arquivado por outro administrador depois da tentativa anterior e não foi desarquivado pelo reenvio. Desarquive pela lista de arquivados, se for o caso.`);
+      }
+    }
+    if (form?.dataset) form.dataset.sfPendingAttempted = "1";
   }
 
   // Coluna ainda não criada no banco (migração pendente): o PostgREST
@@ -992,7 +1082,7 @@
   }
 
   async function saveAthlete(form) {
-    requireAdmin();
+    requireAdmin(["athletes"]);
     const id = $("athleteId").value;
     const name = $("athleteName").value.trim();
     if (!name) throw new Error("Informe o nome do atleta.");
@@ -1039,6 +1129,7 @@
         throw new Error(`Limite de atletas atingido: o projeto permite ${limit} atleta(s) ativo(s) e já há ${knownActive.length} no elenco. Arquive um atleta ou aumente a capacidade nas configurações antes de cadastrar um novo. Nada foi salvo.`);
       }
     }
+    if (!id) await guardCreateRetry("athletes", form, pendingId, "atleta");
     const photoFile = $("athletePhoto")?.files?.[0] || null;
     let photoPath = null;
     if (photoFile) {
@@ -1093,6 +1184,7 @@
           : await window.SF_DATA.upsert("athletes", payload, "id");
         break;
       } catch (error) {
+        noteCreateFailure(form, error);
         const column = missingAthleteColumn(error);
         if (column === null || (column && !(column in payload))) throw error;
         // Sem identificar a coluna, retira as opcionais restantes de uma vez.
@@ -1102,8 +1194,9 @@
       }
     }
     if (!saved || (Array.isArray(saved) && !saved.length)) {
-      throw new Error("O Supabase não confirmou a gravação da ficha (verifique o papel admin e as políticas RLS da tabela athletes).");
+      throw new Error("A gravação da ficha não foi confirmada. Confira se você entrou como administrador e tente de novo; nada foi dado como salvo.");
     }
+    if (pendingId) window.SF_DATA?.rememberApplied?.("athletes", pendingId);
     // Refresh direcionado: loadCloudState retorna em silêncio se já houver
     // carga em andamento (busy) e a lista ficava com os valores antigos.
     try { await refreshCloudAthletes(); }
@@ -1115,7 +1208,7 @@
       // tela e o pendingId continua, para salvar de novo na MESMA
       // ficha depois da migração, sem duplicar o atleta.
       const labels = { weight_kg: "peso", jersey_number: "número da camisa", archived_at: "arquivamento" };
-      const message = `Ficha salva parcialmente, mas ${droppedWithValue.map(c => labels[c] || c).join(" e ")} NÃO foi salvo: a coluna ainda não existe no Supabase. O formulário ficou aberto com o que você digitou. Execute MIGRACAO-ARQUIVAR-ATLETA-E-FICHA.sql no SQL Editor e toque em salvar de novo nesta mesma ficha.`;
+      const message = `Ficha salva parcialmente, mas ${droppedWithValue.map(c => labels[c] || c).join(" e ")} NÃO foi salvo ainda. O formulário ficou aberto com o que você digitou: toque em salvar de novo nesta mesma ficha daqui a pouco.`;
       banner(message, "error");
       toast(message);
       return;
@@ -1128,11 +1221,11 @@
     }
     $("athleteDialog").close();
     form.reset();
-    banner("Ficha do atleta salva no Supabase.", "success");
+    banner("Ficha do atleta salva.", "success");
   }
 
   async function setAthleteArchived(id, archived) {
-    requireAdmin();
+    requireAdmin(["athletes"]);
     const appState = state();
     const item = (archived ? appState?.athletes : appState?.archivedAthletes)?.find(a => a.id === id);
     if (archived && !(await sfConfirm(`Arquivar o cadastro de ${item?.name || "atleta"}? O registro e o histórico de frequência ficarão preservados e poderão ser desarquivados.`))) return;
@@ -1155,12 +1248,12 @@
       // erro em pt-BR, nunca sucesso falso.
       if (!updated || (Array.isArray(updated) && !updated.length)) {
         throw new Error(archived
-          ? "Não foi possível arquivar o atleta: o Supabase não confirmou a alteração (nenhuma linha foi atualizada). Confira sua conta de administrador e tente de novo; nada foi arquivado."
-          : "Não foi possível desarquivar o atleta: o Supabase não confirmou a alteração (nenhuma linha foi atualizada). Confira sua conta de administrador e tente de novo; nada foi alterado.");
+          ? "Não foi possível arquivar o atleta: a alteração não foi confirmada. Confira sua conta de administrador e tente de novo; nada foi arquivado."
+          : "Não foi possível desarquivar o atleta: a alteração não foi confirmada. Confira sua conta de administrador e tente de novo; nada foi alterado.");
       }
     } catch (error) {
       if (missingAthleteColumn(error) !== null) {
-        throw new Error("Arquivar ainda não é possível: a coluna archived_at não existe no Supabase. Execute MIGRACAO-ARQUIVAR-ATLETA-E-FICHA.sql no SQL Editor. Nenhum dado foi alterado.");
+        throw new Error("Arquivar ainda não é possível neste momento. Nenhum dado foi alterado; tente de novo mais tarde.");
       }
       // Trava de capacidade do servidor (outro ADM ocupou a vaga entre a
       // checagem daqui e a gravação): mensagem amigável em pt-BR, sem
@@ -1178,29 +1271,109 @@
     toast(archived ? "Atleta arquivado." : "Atleta desarquivado.");
   }
 
-  async function saveTraining(form) {
+  // Apagar atleta ARQUIVADO de verdade (só ADM, só arquivado).
+  // SF_DATA.remove usa .select() e lança erro se 0 linhas saírem (RLS ou
+  // id inexistente): o cartão só sai da tela depois dessa confirmação do
+  // servidor, via refreshCloudAthletes. Em erro, a mensagem é honesta e
+  // nada muda na lista. A conta de login NÃO é apagada: profiles.athlete_id
+  // vira null (ON DELETE SET NULL) e auth/profiles ficam intactos.
+  const deletingArchivedAthletes = new Set();
+  async function deleteArchivedAthlete(id, button) {
+    const account = window.SF_AUTH_USER;
+    if (account?.demo) {
+      throw new Error("Demonstração somente leitura: atletas arquivados não podem ser apagados aqui. Nada foi apagado.");
+    }
+    if (!account) {
+      throw new Error("Sem conta conectada não é possível apagar atleta arquivado. Entre com a conta de administrador; nada foi apagado.");
+    }
+    if (!isAdmin()) {
+      throw new Error("Somente o administrador pode apagar atleta arquivado. Nada foi apagado.");
+    }
     requireAdmin();
+    const appState = state();
+    const item = (appState?.archivedAthletes || []).find(a => a.id === id);
+    if (!item) {
+      throw new Error((appState?.athletes || []).some(a => a.id === id)
+        ? "Só atleta arquivado pode ser apagado. Arquive o cadastro primeiro; nada foi apagado."
+        : "Este atleta arquivado não está mais na lista. Atualize a tela; nada foi apagado.");
+    }
+    if (deletingArchivedAthletes.has(id)) {
+      toast("Este atleta já está sendo apagado. Aguarde a confirmação do servidor.");
+      return;
+    }
+    if (typeof window.sfConfirm !== "function") {
+      throw new Error("Confirmação indisponível agora. Recarregue o aplicativo e tente de novo; nada foi apagado.");
+    }
+    const confirmed = await window.sfConfirm(
+      `Apagar para sempre o perfil arquivado de ${item.name || "atleta"}? Isso apaga a ficha e todo o histórico dele (chamadas, estatísticas, avaliações e lembretes) e não tem volta. A conta de login da pessoa não é apagada; ela só perde o vínculo com esta ficha.`,
+      { title: "Apagar atleta arquivado", confirmText: "Apagar para sempre", cancelText: "Cancelar", danger: true, alwaysConfirm: true }
+    ).catch(() => false);
+    if (!confirmed) return;
+    deletingArchivedAthletes.add(id);
+    if (button) { button.disabled = true; button.textContent = "Apagando..."; }
+    try {
+      try {
+        await window.SF_DATA.remove("athletes", id);
+      } catch (error) {
+        // Antes da MIGRACAO-APAGAR-ATLETA-ARQUIVADO.sql, a FK de
+        // attendance é RESTRICT: quem tem chamada não apaga. Avisa em
+        // pt-BR, sem fingir sucesso; o cartão permanece na lista.
+        if (error?.code === "23503" || /foreign key constraint/i.test(String(error?.message || ""))) {
+          throw new Error("Não foi possível apagar: o servidor ainda bloqueia a exclusão de quem tem chamada registrada. A atualização do servidor para apagar arquivado ainda precisa ser aplicada. Nada foi apagado e o cartão continua na lista.");
+        }
+        throw new Error(`Não foi possível apagar o atleta arquivado: ${error?.message || "o servidor não confirmou a exclusão."} Nada foi apagado e o cartão continua na lista.`);
+      }
+      // Servidor confirmou a exclusão: só agora a lista é recarregada.
+      try {
+        await refreshCloudAthletes();
+      } catch (refreshError) {
+        console.warn("Atleta apagado, mas a lista não recarregou", refreshError);
+        const current = state();
+        if (current) {
+          current.archivedAthletes = (current.archivedAthletes || []).filter(a => a.id !== id);
+          renderSharedViews();
+        }
+        banner("Perfil arquivado apagado para sempre. A lista não recarregou agora; atualize a tela para conferir. A conta de login da pessoa não foi apagada.", "success");
+        toast("Perfil arquivado apagado para sempre.");
+        return;
+      }
+      banner("Perfil arquivado apagado para sempre. A conta de login da pessoa não foi apagada.", "success");
+      toast("Perfil arquivado apagado para sempre.");
+    } finally {
+      deletingArchivedAthletes.delete(id);
+      if (button && button.isConnected) { button.disabled = false; button.textContent = "Apagar"; }
+    }
+  }
+
+  async function saveTraining(form) {
+    requireAdmin(["trainings"]);
     const id = $("trainingId").value;
     const name = $("trainingName").value.trim();
     const date = $("trainingDate").value;
     if (!name || !date) throw new Error("Informe o nome e a data do treinamento.");
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error("A data está em formato inválido. Selecione novamente a data do treinamento.");
     const pendingId = id ? null : pendingIdFor(form);
+    if (!id) await guardCreateRetry("trainings", form, pendingId, "treinamento");
     const payload = {
       ...(pendingId ? { id: pendingId } : {}),
       title: name,
       training_date: date,
       training_time: $("trainingTime").value || null,
       place: $("trainingPlace").value.trim() || null,
-      focus: $("trainingFocus").value.trim() || null,
-      archived_at: null
+      focus: $("trainingFocus").value.trim() || null
+      // Sem archived_at: editar nunca desarquiva; desarquivar é ação
+      // explícita na lista de arquivados.
     };
-    const saved = id
-      ? await window.SF_DATA.update("trainings", id, payload)
-      : await window.SF_DATA.upsert("trainings", payload, "id");
+    let saved;
+    try {
+      saved = id
+        ? await window.SF_DATA.update("trainings", id, payload)
+        : await window.SF_DATA.upsert("trainings", payload, "id");
+    } catch (error) { noteCreateFailure(form, error); throw error; }
     if (!saved || (Array.isArray(saved) && !saved.length)) {
-      throw new Error("O Supabase não confirmou a gravação do treinamento (verifique o papel admin e as políticas RLS da tabela trainings).");
+      throw new Error("A gravação do treinamento não foi confirmada. Confira se você entrou como administrador e tente de novo; nada foi dado como salvo.");
     }
+    if (pendingId) window.SF_DATA?.rememberApplied?.("trainings", pendingId);
     // Refresh direcionado: não apaga o estado nem depende de loadCloudState,
     // que retorna em silêncio se já houver uma carga em andamento (busy).
     try { await refreshCloudTrainings(); }
@@ -1208,25 +1381,38 @@
     clearPendingId(form);
     $("trainingDialog").close();
     form.reset();
-    banner("Treinamento publicado no Supabase e disponível na agenda compartilhada.", "success");
+    banner("Treinamento publicado e disponível na agenda do projeto.", "success");
     toast(id ? "Treinamento atualizado no calendário." : "Treinamento publicado no calendário.");
   }
 
   async function archiveTraining(id) {
-    requireAdmin();
+    requireAdmin(["trainings"]);
     const item = state()?.trainings.find(training => training.id === id);
     if (!item || !(await sfConfirm(`Arquivar “${item.name}”? O histórico de frequência será preservado.`))) return;
     const updated = await window.SF_DATA.update("trainings", id, { archived_at: new Date().toISOString() });
     // Retorno vazio = nenhuma linha alterada: erro, sem sucesso falso.
     if (!updated || (Array.isArray(updated) && !updated.length)) {
-      throw new Error("Não foi possível arquivar o treinamento: o Supabase não confirmou a alteração (nenhuma linha foi atualizada). Confira sua conta de administrador e tente de novo; nada foi arquivado.");
+      throw new Error("Não foi possível arquivar o treinamento: a alteração não foi confirmada. Confira sua conta de administrador e tente de novo; nada foi arquivado.");
     }
     try { await refreshCloudTrainings(); } catch (error) { console.warn("Treino arquivado, mas a lista não atualizou", error); }
     banner("Treinamento arquivado. O histórico de chamadas foi preservado.", "success");
   }
 
+  async function unarchiveTraining(id) {
+    requireAdmin(["trainings"]);
+    const item = (state()?.archivedTrainings || []).find(training => training.id === id);
+    if (!item) throw new Error("Treinamento arquivado não encontrado na lista atual. Recarregue e tente de novo.");
+    const updated = await window.SF_DATA.update("trainings", id, { archived_at: null });
+    if (!updated || (Array.isArray(updated) && !updated.length)) {
+      throw new Error("Não foi possível desarquivar o treinamento: o Supabase não confirmou a alteração. Nada foi alterado.");
+    }
+    try { await refreshCloudTrainings(); } catch (error) { console.warn("Treino desarquivado, mas a lista não atualizou", error); }
+    banner("Treinamento desarquivado e de volta à agenda.", "success");
+    toast("Treinamento desarquivado.");
+  }
+
   async function saveAttendance(button) {
-    requireAdmin();
+    requireAdmin(["athletes","trainings","attendance"]);
     const trainingId = $("attendanceTraining")?.value;
     const athleteId = button.dataset.athlete;
     if (!trainingId || !athleteId) throw new Error("Selecione um treinamento e um atleta.");
@@ -1244,7 +1430,7 @@
   }
 
   async function clearAttendance() {
-    requireAdmin();
+    requireAdmin(["trainings","attendance"]);
     const trainingId = $("attendanceTraining")?.value;
     if (!trainingId) return;
     if (!(await sfConfirm("Remover todos os registros desta chamada? Esta ação não poderá ser desfeita."))) return;
@@ -1253,7 +1439,7 @@
   }
 
   async function saveNotice(form) {
-    requireAdmin();
+    requireAdmin(["notices"]);
     const authUserId = window.SF_AUTH_USER?.id;
     // published_by é uuid FK para auth.users: sem UUID válido o INSERT é
     // recusado pelo banco — falhar aqui, com erro visível no formulário.
@@ -1267,13 +1453,18 @@
     // Schema public.notices: title, body, published_at (default now()),
     // published_by. Na edição preserva o autor/data originais.
     const pendingId = id ? null : pendingIdFor(form);
+    if (!id) await guardCreateRetry("notices", form, pendingId, "comunicado");
     const payload = id ? { title, body } : { id: pendingId, title, body, published_by: authUserId };
-    const saved = id
-      ? await window.SF_DATA.update("notices", id, payload)
-      : await window.SF_DATA.upsert("notices", payload, "id");
+    let saved;
+    try {
+      saved = id
+        ? await window.SF_DATA.update("notices", id, payload)
+        : await window.SF_DATA.upsert("notices", payload, "id");
+    } catch (error) { noteCreateFailure(form, error); throw error; }
     if (!saved || (Array.isArray(saved) && !saved.length)) {
-      throw new Error("O Supabase não confirmou a publicação do comunicado (verifique o papel admin e as políticas RLS da tabela notices).");
+      throw new Error("A publicação do comunicado não foi confirmada. Confira se você entrou como administrador e tente de novo; nada foi dado como salvo.");
     }
+    if (pendingId) window.SF_DATA?.rememberApplied?.("notices", pendingId);
     // Refresh direcionado em vez de loadCloudState: este retorna em silêncio
     // se já houver carga em andamento (busy), e o aviso sumia da tela mesmo
     // tendo sido gravado. Falha aqui não desfaz a publicação já confirmada.
@@ -1288,13 +1479,13 @@
       banner(id ? "Comunicado atualizado e visível para os atletas." : "Comunicado publicado e visível para os atletas.", "success");
       toast(id ? "Comunicado atualizado." : "Comunicado publicado.");
     } else {
-      banner("Comunicado publicado no Supabase, mas a lista não atualizou neste aparelho. Reabra a tela de comunicados para conferir.", "error");
+      banner("Comunicado publicado, mas a lista não atualizou neste aparelho. Reabra a tela de comunicados para conferir.", "error");
       toast("Comunicado publicado; lista não atualizada.");
     }
   }
 
   async function deleteNotice(id) {
-    requireAdmin();
+    requireAdmin(["notices"]);
     if (!(await sfConfirm("Excluir este comunicado publicado?"))) return;
     await window.SF_DATA.remove("notices", id);
     try { await refreshCloudNotices(); } catch (error) { console.warn("Comunicado excluído, mas a lista não atualizou", error); }
@@ -1302,13 +1493,14 @@
   }
 
   async function saveGame(form) {
-    requireAdmin();
+    requireAdmin(["games"]);
     const id = form.dataset.editId;
     const opponent = $("gameOpponent").value.trim();
     const date = $("gameDate").value;
     if (!opponent || !date) throw new Error("Informe o adversário e a data do jogo.");
     const roster = $("gameRoster").value.trim();
     const pendingId = id ? null : pendingIdFor(form);
+    if (!id) await guardCreateRetry("games", form, pendingId, "jogo");
     const payload = {
       ...(pendingId ? { id: pendingId } : {}),
       opponent,
@@ -1319,12 +1511,16 @@
       away_score: $("gameThem").value === "" ? null : Number($("gameThem").value),
       roster: roster ? roster.split(",").map(value => value.trim()).filter(Boolean) : []
     };
-    const saved = id
-      ? await window.SF_DATA.update("games", id, payload)
-      : await window.SF_DATA.upsert("games", payload, "id");
+    let saved;
+    try {
+      saved = id
+        ? await window.SF_DATA.update("games", id, payload)
+        : await window.SF_DATA.upsert("games", payload, "id");
+    } catch (error) { noteCreateFailure(form, error); throw error; }
     if (!saved || (Array.isArray(saved) && !saved.length)) {
-      throw new Error("O Supabase não confirmou a gravação do jogo (verifique o papel admin e as políticas RLS da tabela games). Nada foi dado como salvo.");
+      throw new Error("A gravação do jogo não foi confirmada. Confira se você entrou como administrador e tente de novo. Nada foi dado como salvo.");
     }
+    if (pendingId) window.SF_DATA?.rememberApplied?.("games", pendingId);
     clearPendingId(form);
     $("gameDialog").close();
     form.reset();
@@ -1333,16 +1529,18 @@
   }
 
   async function deleteGame(id) {
-    requireAdmin();
+    requireAdmin(["games"]);
     if (!(await sfConfirm("Excluir este jogo do calendário compartilhado?"))) return;
     await window.SF_DATA.remove("games", id);
     await loadCloudState();
   }
 
   async function finishLiveGame() {
-    requireAdmin();
+    requireAdmin(["games"]);
     let match = null;
-    try { match = JSON.parse(localStorage.getItem("sf-live-match") || "null"); } catch { /* estado inválido */ }
+    const liveKey = `sf-live-match:${encodeURIComponent(String(window.SF_AUTH_USER?.id || ""))}`;
+    try { match = JSON.parse(localStorage.getItem(liveKey) || "null"); } catch { /* estado inválido */ }
+    if (match?.ownerUid && String(match.ownerUid) !== String(window.SF_AUTH_USER?.id || "")) match = null;
     if (!match || !match.opponent || !match.date) throw new Error("Não existe uma partida válida em andamento para finalizar.");
     const payload = {
       opponent: String(match.opponent).trim(),
@@ -1357,9 +1555,10 @@
     if (!match.gameId) throw new Error("Este placar não está vinculado a um evento do calendário. Cancele e inicie a partida selecionando um evento.");
     await window.SF_DATA.update("games", match.gameId, {
       home_score: payload.home_score,
-      away_score: payload.away_score
+      away_score: payload.away_score,
+      status: "Encerrada"
     });
-    localStorage.removeItem("sf-live-match");
+    localStorage.removeItem(liveKey);
     await loadCloudState();
     window.sfModulesV21?.render?.("live-score");
     banner("Resultado atualizado no evento original do calendário. Nenhuma partida duplicada foi criada.", "success");
@@ -1388,8 +1587,8 @@
     return Promise.resolve().then(action).catch(error => {
       console.error("Santa Força: operação Supabase não concluída", error);
       if (form) showFormError(form, error);
-      banner(failMessage(error, "A operação não foi confirmada pelo Supabase."), "error");
-      toast(error?.message || "A operação não foi confirmada pelo Supabase.");
+      banner(failMessage(error, "A operação não foi confirmada."), "error");
+      toast(failMessage(error, "A operação não foi confirmada."));
       return false;
     });
   }
@@ -1409,7 +1608,7 @@
     event.preventDefault();
     event.stopImmediatePropagation();
     if (!window.SF_CLOUD_READY) {
-      const error = new Error("A conexão com o Supabase ainda não está pronta (ou a sincronização falhou). Aguarde o aviso de dados sincronizados e tente novamente; nada foi publicado.");
+      const error = new Error("A conexão com a sua conta ainda não está pronta (ou a sincronização falhou). Aguarde o aviso de dados sincronizados e tente novamente; nada foi publicado.");
       showFormError(form, error);
       banner(error.message, "error");
       toast(error.message);
@@ -1424,22 +1623,28 @@
 
   // Ações da lista também usam a base remota. Arquivar atleta grava
   // archived_at (histórico preservado, FK intacta) e desarquivar limpa a
-  // coluna; sem conta conectada, os handlers locais do index.html cuidam.
+  // coluna; apagar arquivado exclui a linha de athletes (só ADM, só
+  // arquivado). Sem conta conectada, os handlers locais do index.html
+  // cuidam — no apagar, eles apenas avisam o bloqueio, sem apagar nada.
   document.addEventListener("click", event => {
     const target = event.target;
     const athleteDelete = target.closest?.("[data-delete-athlete]");
     const athleteRestore = target.closest?.("[data-restore-athlete]");
+    const athleteDeleteArchived = target.closest?.("[data-delete-archived-athlete]");
     const trainingDelete = target.closest?.("[data-delete-training]");
+    const trainingRestore = target.closest?.("[data-restore-training]");
     const mark = target.closest?.("[data-mark]");
     const clear = target.closest?.("#clearCall");
     const noticeDelete = target.closest?.("[data-del-notice]");
     const gameDelete = target.closest?.("[data-del-game]");
     const liveFinish = target.closest?.('[data-sf-action="finish-live"]');
 
-    if ((athleteDelete || athleteRestore) && !window.SF_AUTH_USER) return; // modo local
-    const action = athleteDelete ? () => setAthleteArchived(athleteDelete.dataset.deleteAthlete, true)
+    if ((athleteDelete || athleteRestore || athleteDeleteArchived) && !window.SF_AUTH_USER) return; // modo local
+    const action = athleteDeleteArchived ? () => deleteArchivedAthlete(athleteDeleteArchived.dataset.deleteArchivedAthlete, athleteDeleteArchived)
+      : athleteDelete ? () => setAthleteArchived(athleteDelete.dataset.deleteAthlete, true)
       : athleteRestore ? () => setAthleteArchived(athleteRestore.dataset.restoreAthlete, false)
       : trainingDelete ? () => archiveTraining(trainingDelete.dataset.deleteTraining)
+      : trainingRestore ? () => unarchiveTraining(trainingRestore.dataset.restoreTraining)
       : mark ? () => saveAttendance(mark)
       : clear ? () => clearAttendance()
       : noticeDelete ? () => deleteNotice(noticeDelete.dataset.delNotice)
@@ -1448,9 +1653,15 @@
       : null;
     if (action) {
       event.preventDefault(); event.stopImmediatePropagation();
+      if (athleteDeleteArchived && window.SF_AUTH_USER?.demo) {
+        const message = "Demonstração somente leitura: atletas arquivados não podem ser apagados aqui. Nada foi apagado.";
+        banner(message, "error");
+        toast(message);
+        return;
+      }
       if (!window.SF_CLOUD_READY) {
-        banner("A conexão com o Supabase ainda não está pronta. A ação não foi salva localmente.", "error");
-        toast("Supabase ainda não está pronto. Nada foi salvo.");
+        banner("A conexão com a sua conta ainda não está pronta. A ação não foi salva neste aparelho.", "error");
+        toast("A conexão ainda não está pronta. Nada foi salvo.");
         return;
       }
       runSafely(action);
@@ -1477,6 +1688,8 @@
   window.addEventListener("pageshow", event => { if (event.persisted) recoverIfStale(); });
   document.addEventListener("visibilitychange", () => { if (!document.hidden) recoverIfStale(); });
   window.addEventListener("sf:signed-out", () => {
+    clearTimeout(athletePhotoTimer);
+    window.SF_CLEAR_FORM_PENDINGS?.();
     stopAllRealtime();
     cancelCloudRetry(true);
     clearTimeout(cloudOnlineTimer); cloudOnlineTimer = null;

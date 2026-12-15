@@ -1,3 +1,9 @@
+# DOCUMENTO HISTÓRICO — NÃO É PENDÊNCIA
+
+Decisão do dono (14/12/2026): **sem Firebase/push com o app fechado**. Os atletas são avisados pelo WhatsApp para abrir o app, onde avisos, lembretes e mensagens ficam no sininho/chat. Este arquivo fica só como registro da análise antiga; não implementar sem nova ordem do dono.
+
+---
+
 # Push com o app fechado (pendente — precisa do dono)
 
 Hoje avisos/treinos/chat chegam em tempo real **com o app aberto** (Supabase

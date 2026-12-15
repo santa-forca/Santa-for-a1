@@ -7,7 +7,7 @@
  // carregado). Nunca são lidos/gravados no localStorage deste aparelho, senão
  // um aviso publicado pelo ADM não apareceria nos outros aparelhos.
  const cloudSeed=Array.isArray(window.SF_CLOUD_NOTICES)?window.SF_CLOUD_NOTICES:[];
- const state={trainings:[],games:[],notices:cloudSeed.slice(),profile:read('sf-profile',{nickname:'Atleta',number:'',position:'',bio:'',photo:''}),notifications:cloudSeed.map(n=>({id:n.id,title:n.title,body:n.body,date:n.date,publishedAt:n.publishedAt})),membership:read('sf-membership',{group:true,direct:true})};
+ const state={trainings:[],games:[],notices:cloudSeed.slice(),profile:{nickname:'Atleta',number:'',position:'',bio:'',photo:''},notifications:cloudSeed.map(n=>({id:n.id,title:n.title,body:n.body,date:n.date,publishedAt:n.publishedAt})),membership:{group:true,direct:true}};
  let cloudDataReady=cloudSeed.length>0;
  // ---- Central de avisos: lidos, baseline do 1º login e edições --------
  // O sininho recebe TUDO (comunicados, lembretes, treinos e jogos) e o
@@ -37,6 +37,10 @@
   const saveDismissed=()=>{const k=notifStorageKey('sf-notif-dismissed:');if(k&&isRealUser())write(k,[...dismissedNotifications].slice(-2000))};
  const savePrints=()=>{const k=notifStorageKey('sf-notif-prints:');if(k&&isRealUser())write(k,notifPrints)};
  const saveBaseline=()=>{const k=notifStorageKey('sf-notif-baseline:');if(k&&isRealUser())write(k,notifBaseline)};
+ const withTimeout=(promise,ms=20000)=>Promise.race([Promise.resolve(promise),new Promise((_,rej)=>setTimeout(()=>{const e=new Error('tempo esgotado aguardando o servidor');e.code='SF_TIMEOUT';rej(e)},ms))]);
+ const noticeDeleteQueueKey=uid=>'sf-notice-read-deletes:'+uid;
+ const readNoticeDeleteQueue=uid=>{const v=read(noticeDeleteQueueKey(uid),[]);return Array.isArray(v)?v.filter(isUuidValue):[]};
+ const writeNoticeDeleteQueue=(uid,ids)=>write(noticeDeleteQueueKey(uid),[...new Set(ids)].slice(-500));
  function loadLocalNotifState(){
   const u=window.SF_AUTH_USER;const key=u?.id?String(u.id):'';
   if(key===notifUserKey)return;
@@ -87,10 +91,25 @@
  function enqueueNoticeReadsWrite(job){noticeReadsWriteChain=noticeReadsWriteChain.then(job,job);return noticeReadsWriteChain}
  function deleteNoticeReads(ids){
   const u=window.SF_AUTH_USER;const noticeIds=(ids||[]).filter(isUuidValue);
-  if(!u||u.demo||!noticeIds.length||!window.SF_AUTH?.getClient)return Promise.resolve(false);
+  if(!u||u.demo||!noticeIds.length)return Promise.resolve(false);
+  const uid=String(u.id);
+  writeNoticeDeleteQueue(uid,[...readNoticeDeleteQueue(uid),...noticeIds]);
+  return flushNoticeDeleteQueue(uid);
+ }
+ function flushNoticeDeleteQueue(uid){
+  if(!uid||!window.SF_AUTH?.getClient)return Promise.resolve(false);
   return enqueueNoticeReadsWrite(async()=>{
-   try{const client=await window.SF_AUTH.getClient();for(let i=0;i<noticeIds.length;i+=200){const{error}=await client.from('notice_reads').delete().eq('user_id',u.id).in('notice_id',noticeIds.slice(i,i+200));if(error)throw error}return true}
-   catch(e){console.warn('Não foi possível apagar lida de comunicado editado na conta',e?.message||e);return false}
+   const queued=readNoticeDeleteQueue(uid);
+   if(!queued.length)return true;
+   try{
+    const client=await withTimeout(window.SF_AUTH.getClient(),10000);
+    for(let i=0;i<queued.length;i+=200){
+     const{error}=await withTimeout(client.from('notice_reads').delete().eq('user_id',uid).in('notice_id',queued.slice(i,i+200)));
+     if(error)throw error;
+    }
+    writeNoticeDeleteQueue(uid,readNoticeDeleteQueue(uid).filter(id=>!queued.includes(id)));
+    return true;
+   }catch(e){console.warn('Exclusão de lida de comunicado editado pendente; será tentada de novo',e?.message||e);return false}
   });
  }
  // Detecta edição/remarcação comparando a impressão guardada neste aparelho.
@@ -105,8 +124,10 @@
    if(notifPrints[id]!==print){notifPrints[id]=print;dirty=true}
   }
   const keys=Object.keys(notifPrints);
-  if(keys.length>400){keys.slice(0,keys.length-400).forEach(k=>delete notifPrints[k]);dirty=true}
+  if(keys.length>400){keys.slice(400).forEach(k=>delete notifPrints[k]);dirty=true}
   if(dirty)savePrints();
+  if(readNoticeIds.size>5000){const keep=[...readNoticeIds].slice(-5000);readNoticeIds.clear();keep.forEach(id=>readNoticeIds.add(id))}
+  if(dismissedNotifications.size>2000){const keep=[...dismissedNotifications].slice(-2000);dismissedNotifications.clear();keep.forEach(id=>dismissedNotifications.add(id));saveDismissed()}
   if(changed.length){
    saveReminderReads();saveDismissed();
    deleteNoticeReads(changed.filter(n=>categoryOf(n.id)==='notices').map(n=>n.id));
@@ -153,7 +174,9 @@
      if(!batch||batch.length<PAGE)break;
     }
     if(String(window.SF_AUTH_USER?.id||'')!==String(u.id))return; // trocou de conta no caminho
-    data.forEach(r=>readNoticeIds.add(String(r.notice_id)));
+    const pendingDeletes=new Set(readNoticeDeleteQueue(String(u.id)));
+    data.forEach(r=>{if(!pendingDeletes.has(String(r.notice_id)))readNoticeIds.add(String(r.notice_id))});
+    if(pendingDeletes.size)flushNoticeDeleteQueue(String(u.id));
     accountNoticeReadCount=data.length;noticeReadsLoaded=true;noticeReadsFailed=false;
    }catch(e){noticeReadsFailed=true;console.warn('notice_reads indisponível (migração pendente?)',e?.message||e)}
    // Saiu/trocou de conta durante a leitura: o resultado é da conta
@@ -179,9 +202,9 @@
   if(!u||u.demo||!window.SF_AUTH?.getClient){result.failed=true;return result}
   await enqueueNoticeReadsWrite(async()=>{
    try{
-    const client=await window.SF_AUTH.getClient();
+    const client=await withTimeout(window.SF_AUTH.getClient(),10000);
     const rows=noticeIds.map(id=>({user_id:u.id,notice_id:id}));
-    for(let i=0;i<rows.length;i+=500){const{error}=await client.from('notice_reads').upsert(rows.slice(i,i+500),{onConflict:'user_id,notice_id'});if(error)throw error}
+    for(let i=0;i<rows.length;i+=500){const{error}=await withTimeout(client.from('notice_reads').upsert(rows.slice(i,i+500),{onConflict:'user_id,notice_id'}));if(error)throw error}
     result.cloudConfirmed=true;
     if(accountNoticeReadCount!=null)accountNoticeReadCount+=noticeIds.length;
    }catch(e){
@@ -212,6 +235,12 @@
   // treinos, jogos e lembretes em memória são apagados e o contador
   // zera atrás da tela de login (não só as marcas de lido).
   state.trainings=[];state.games=[];state.notices=[];state.notifications=[];
+  state.profile={nickname:'Atleta',number:'',position:'',bio:'',photo:''};
+  deferredCloudProfile=null;deferredCloudProfileFor='';cloudProfileSyncFor='';
+  pendingPhoto='';
+  ['gameForm','noticeForm'].forEach(id=>{const f=$(id);if(f){f.reset();delete f.dataset.editId}});
+  ['gameDialog','noticeDialog'].forEach(id=>{const d=$(id);if(d?.open)d.close()});
+  if($('profileEditor'))$('profileEditor').hidden=true;
   cloudDataReady=false;
   window.SF_REMINDERS=[];
   renderCalendar();renderGames();renderNotices();renderNotifications();updateBadges();
@@ -232,11 +261,11 @@
  const askConfirm=async message=>{if(typeof window.sfConfirm==='function'){try{return !!(await window.sfConfirm(message))}catch{return false}}return sfDialog(message,false)};
  const askText=async message=>{if(typeof window.sfPrompt==='function'){try{const v=await window.sfPrompt(message);return v==null?null:String(v)}catch{return null}}return sfDialog(message,true)};
  function sfDialog(message,withInput){return new Promise(resolve=>{let dlg=$('sfConfirmDialog');if(!dlg){dlg=document.createElement('dialog');dlg.id='sfConfirmDialog';dlg.className='sf-confirm-dialog';dlg.innerHTML='<form method="dialog"><p id="sfConfirmMessage"></p><textarea id="sfConfirmInput" rows="3" hidden aria-label="Resposta"></textarea><div class="dialog-actions"><button type="button" class="secondary-btn" data-sf-cancel>Cancelar</button><button type="button" class="primary-btn" data-sf-ok>Confirmar</button></div></form>';document.body.append(dlg)}const input=dlg.querySelector('#sfConfirmInput');dlg.querySelector('#sfConfirmMessage').textContent=message;input.hidden=!withInput;input.value='';let done=false;const finish=v=>{if(done)return;done=true;if(dlg.open)dlg.close();resolve(v)};dlg.querySelector('[data-sf-ok]').onclick=()=>finish(withInput?input.value:true);dlg.querySelector('[data-sf-cancel]').onclick=()=>finish(withInput?null:false);dlg.oncancel=()=>finish(withInput?null:false);dlg.onclick=e=>{if(e.target===dlg)finish(withInput?null:false)};if(typeof dlg.showModal==='function'&&!dlg.open)dlg.showModal();else if(!dlg.open)dlg.setAttribute('open','');(withInput?input:dlg.querySelector('[data-sf-ok]')).focus()})}
- const pages=[['profile','♙','Meu perfil'],['calendar','▦','Calendário'],['games','🏆','Jogos'],['notices','▤','Comunicados'],['notifications','♧','Notificações']];
+ const pages=[['profile','♙','Meu perfil'],['calendar','▦','Calendário'],['games','★','Jogos'],['notices','▤','Comunicados'],['notifications','♧','Notificações']];
  const nav=$('sideNav'), bottom=$('bottomNav');
- pages.forEach(([id,ico,label])=>{const b=document.createElement('button');b.className='nav-item';b.dataset.page=id;b.innerHTML=`<span>${ico}</span>${label}`+(id==='notices'||id==='notifications'?'<i class="sf-nav-badge" data-badge-for="'+id+'" hidden>0</i>':'');nav.append(b)});
+ pages.forEach(([id,ico,label])=>{const b=document.createElement('button');b.className='nav-item';b.dataset.page=id;b.innerHTML=`<span aria-hidden="true">${ico}</span>${label}`+(id==='notices'||id==='notifications'?'<i class="sf-nav-badge" data-badge-for="'+id+'" hidden>0</i>':'');nav.append(b)});
  const addPage=(id,html)=>{const existing=$('page-'+id);if(existing)return existing;const s=document.createElement('section');s.className='page';s.id='page-'+id;s.innerHTML=html;document.querySelector('main').append(s);return s};
- addPage('profile',`<div class="profile-page-heading"><div><p class="eyebrow">SUA CONTA SANTA FORÇA</p><h1>Meu perfil</h1><p class="muted">Foto, nickname e dados salvos na sua conta.</p></div><span class="profile-role-pill" id="profileRoleTag">CONTA AUTENTICADA</span></div>
+ addPage('profile',`<div class="profile-page-heading"><div><p class="eyebrow">SUA CONTA SANTA FORÇA</p><h1>Meu perfil</h1><p class="muted">Foto, apelido e dados salvos na sua conta.</p></div><span class="profile-role-pill" id="profileRoleTag">CONTA AUTENTICADA</span></div>
  <section class="profile-showcase-card">
    <div class="profile-avatar-wrap" id="profileAvatar"><img id="profilePhotoPreview" alt="Foto do perfil"><span id="profileInitial">G</span><button type="button" id="profilePhotoTrigger" class="profile-avatar-edit" aria-label="Alterar foto">✎</button></div>
    <h2 id="profileDisplayName">Santa Força</h2><p class="profile-nickname-caption" id="profileNicknameCaption">@santaforca</p>
@@ -247,20 +276,20 @@
  </section>
  <section class="panel profile-editor-card" id="profileEditor" hidden><div class="section-title-row"><div><span class="eyebrow">PERSONALIZAÇÃO</span><h2>Editar perfil</h2></div><span class="profile-role-pill">Administrador</span></div>
  <input id="profilePhoto" type="file" accept="image/png,image/jpeg,image/webp" hidden>
- <div class="profile-form-grid"><label>Nickname<input id="profileNickname" maxlength="30" placeholder="Como deseja ser chamado?" autocomplete="nickname"></label><label>Nome completo<input id="profileFullName" maxlength="70" placeholder="Nome completo" autocomplete="name"></label><label>Número da camisa<input id="profileNumber" inputmode="numeric" maxlength="3" placeholder="Ex.: 10"></label><label>Posição em quadra<select id="profilePosition"><option value="">Não informado</option><option>Armador</option><option>Ala-armador</option><option>Ala</option><option>Ala-pivô</option><option>Pivô</option><option>Comissão técnica</option></select></label><label class="profile-bio-field">Biografia<textarea id="profileBio" rows="3" maxlength="240" placeholder="Conte um pouco sobre você."></textarea><small class="form-hint"><span id="profileBioCount">0</span>/240 caracteres</small></label></div>
+ <div class="profile-form-grid"><label>Apelido<input id="profileNickname" maxlength="30" placeholder="Como deseja ser chamado?" autocomplete="nickname"></label><label>Nome completo<input id="profileFullName" maxlength="70" placeholder="Nome completo" autocomplete="name"></label><label>Número da camisa<input id="profileNumber" inputmode="numeric" maxlength="3" placeholder="Ex.: 10"></label><label>Posição em quadra<select id="profilePosition"><option value="">Não informado</option><option>Armador</option><option>Ala-armador</option><option>Ala</option><option>Ala-pivô</option><option>Pivô</option><option>Comissão técnica</option></select></label><label class="profile-bio-field">Biografia<textarea id="profileBio" rows="3" maxlength="240" placeholder="Conte um pouco sobre você."></textarea><small class="form-hint"><span id="profileBioCount">0</span>/240 caracteres</small></label></div>
  <div class="profile-actions"><button class="secondary-btn" type="button" id="removeProfilePhoto">Remover foto</button><button class="secondary-btn" type="button" id="profileCancel">Descartar alterações</button><button class="primary-btn" type="button" id="saveProfile">Salvar perfil</button></div>
- <p class="form-hint" id="profileStorageNote">Ao salvar, o perfil fica gravado na sua conta no Supabase e volta ao entrar em qualquer aparelho.</p>
+ <p class="form-hint" id="profileStorageNote">Ao salvar, o perfil fica gravado na sua conta e volta ao entrar em qualquer aparelho.</p>
  </section>
  <section class="profile-permission-note"><span>♛</span><div><b>Conta administrativa protegida</b><p>O perfil permite editar informações pessoais, mas não altera o papel, as permissões ou o nível de acesso da conta.</p></div></section>`);
  addPage('calendar',`<div class="page-heading calendar-page-heading"><div><p class="eyebrow">AGENDA DO SANTA FORÇA</p><h1>Calendário</h1><p class="muted">Treinamentos, jogos e atividades do projeto.</p></div><button type="button" class="secondary-btn" data-go="trainings">＋ Treino</button></div>
  <section class="calendar-panel"><div class="calendar-month-toolbar"><button type="button" id="calendarPrev" aria-label="Mês anterior">‹</button><h2 id="calendarMonthLabel">Mês de 2026</h2><button type="button" id="calendarNext" aria-label="Próximo mês">›</button></div><div class="calendar-weekdays"><span>Dom</span><span>Seg</span><span>Ter</span><span>Qua</span><span>Qui</span><span>Sex</span><span>Sáb</span></div><div id="calendarGrid" class="calendar-grid"></div><div class="calendar-legend"><span></span> Dia com atividade</div></section>
  <section class="calendar-events-panel"><div class="section-title-row"><div><span class="eyebrow">PROGRAMAÇÃO</span><h2 id="calendarSelectedLabel">Atividades</h2></div></div><div id="calendarList" class="cards-list"></div></section>`);
- addPage('games',`<div class="page-heading"><div><p class="eyebrow">QUADRA E COMPETIÇÕES</p><h1>Jogos e competições</h1><p class="muted">Organize partidas, resultados e convocações.</p></div><button class="primary-btn" id="addGame">＋ Novo jogo</button></div><div id="gameList" class="cards-list"></div><dialog id="gameDialog"><form id="gameForm"><div class="dialog-head"><h2>Novo jogo</h2><button type="button" class="close-btn" data-game-close>×</button></div><label>Adversário / competição<input id="gameOpponent" required maxlength="80"></label><div class="form-row"><label>Data<input id="gameDate" type="date" required></label><label>Horário<input id="gameTime" type="time"></label></div><label>Local<input id="gamePlace" maxlength="100"></label><div class="form-row"><label>Pontos Santa Força<input id="gameUs" type="number" min="0" max="300"></label><label>Pontos adversário<input id="gameThem" type="number" min="0" max="300"></label></div><label>Convocados<input id="gameRoster" placeholder="Nomes separados por vírgula"></label><div class="dialog-actions"><button type="button" class="secondary-btn" data-game-close>Cancelar</button><button class="primary-btn">Salvar jogo</button></div></form></dialog>`);
- addPage('notices',`<div class="page-heading"><div><p class="eyebrow">MURAL DO PROJETO</p><h1>Comunicados</h1><p class="muted">Avisos e informações importantes.</p></div><button class="primary-btn" id="addNotice">＋ Publicar aviso</button></div><div id="noticeList" class="cards-list"></div><dialog id="noticeDialog"><form id="noticeForm"><div class="dialog-head"><h2>Novo comunicado</h2><button type="button" class="close-btn" data-notice-close>×</button></div><label>Título<input id="noticeTitle" required maxlength="90"></label><label>Mensagem<textarea id="noticeBody" rows="4" required maxlength="800"></textarea></label><div class="dialog-actions"><button type="button" class="secondary-btn" data-notice-close>Cancelar</button><button class="primary-btn">Publicar</button></div></form></dialog>`);
+ addPage('games',`<div class="page-heading"><div><p class="eyebrow">QUADRA E COMPETIÇÕES</p><h1>Jogos e competições</h1><p class="muted">Organize partidas, resultados e convocações.</p></div><button class="primary-btn" id="addGame">＋ Novo jogo</button></div><div id="gameList" class="cards-list"></div><dialog id="gameDialog"><form id="gameForm"><div class="dialog-head"><h2>Novo jogo</h2><button type="button" class="close-btn" data-game-close aria-label="Fechar">×</button></div><label>Adversário / competição<input id="gameOpponent" required maxlength="80"></label><div class="form-row"><label>Data<input id="gameDate" type="date" required></label><label>Horário<input id="gameTime" type="time"></label></div><label>Local<input id="gamePlace" maxlength="100"></label><div class="form-row"><label>Pontos Santa Força<input id="gameUs" type="number" min="0" max="300"></label><label>Pontos adversário<input id="gameThem" type="number" min="0" max="300"></label></div><label>Convocados<input id="gameRoster" placeholder="Nomes separados por vírgula"></label><div class="dialog-actions"><button type="button" class="secondary-btn" data-game-close>Cancelar</button><button class="primary-btn">Salvar jogo</button></div></form></dialog>`);
+ addPage('notices',`<div class="page-heading"><div><p class="eyebrow">MURAL DO PROJETO</p><h1>Comunicados</h1><p class="muted">Avisos e informações importantes.</p></div><button class="primary-btn" id="addNotice">＋ Publicar aviso</button></div><div id="noticeList" class="cards-list"></div><dialog id="noticeDialog"><form id="noticeForm"><div class="dialog-head"><h2>Novo comunicado</h2><button type="button" class="close-btn" data-notice-close aria-label="Fechar">×</button></div><label>Título<input id="noticeTitle" required maxlength="90"></label><label>Mensagem<textarea id="noticeBody" rows="4" required maxlength="800"></textarea></label><div class="dialog-actions"><button type="button" class="secondary-btn" data-notice-close>Cancelar</button><button class="primary-btn">Publicar</button></div></form></dialog>`);
 
  addPage('notifications',`<div class="page-heading"><div><p class="eyebrow">CENTRAL DE AVISOS</p><h1>Notificações</h1><p class="muted">Novidades, lembretes e comunicados.</p></div><button class="secondary-btn" id="clearNotifications">Limpar avisos</button></div><div id="notificationList" class="cards-list"></div>`);
  addPage('chat',`<div class="page-heading chat-page-heading"><div><p class="eyebrow">COMUNICAÇÃO DO TIME</p><h1>Chat</h1><p class="muted">Grupo geral e conversa individual com a administração.</p></div></div><div class="chat-page-host" id="chatPageHost"></div>`);
- const style=document.createElement('style');style.textContent=`.pill-tag{font-size:10px;color:#ff6b6b;border:1px solid #da030a;border-radius:30px;padding:6px 10px}.profile-panel{max-width:650px}.profile-avatar-wrap{width:112px;height:112px;border-radius:50%;border:2px solid #da030a;background:#111111;display:grid;place-items:center;margin:0 auto 20px;overflow:visible;color:#ff6b6b;font:600 42px Oswald;position:relative}.profile-avatar-wrap img{width:100%;height:100%;object-fit:cover;display:none}.profile-avatar-wrap img.visible{display:block}.profile-avatar-wrap img.visible+#profileInitial{display:none}.notice-card{background:var(--surface);border:1px solid var(--line);border-left:3px solid #da030a;border-radius:13px;padding:16px}.notice-card h3{margin:0 0 7px;font:600 19px Oswald}.notice-card p{color:#c9c9c9;line-height:1.55;margin:0}.notice-card small{display:block;color:var(--muted);margin-top:10px}.chat-leave{display:flex;justify-content:space-between;gap:8px;padding:8px 12px;border-top:1px solid #3d3d3d}.chat-unread-action{background:#111111;border:1px solid #3d3d3d;color:#ffffff;border-radius:9px;padding:7px 9px;font-size:10px;white-space:nowrap}.chat-seen{display:block;color:#ff6b6b;font-size:11px;text-align:right;margin-top:5px}.chat-leave button{background:transparent;border:1px solid #3d3d3d;border-radius:9px;color:#ffffff;padding:7px 9px;font-size:10px}.chat-attachment{display:block;max-width:210px;max-height:170px;border-radius:10px;margin-top:7px}.chat-file-link{display:inline-block;margin-top:7px;color:#ff6b6b;font-size:11px}.bottom-nav{overflow-x:auto;justify-content:flex-start;gap:5px}.bottom-nav button{flex:0 0 68px}.bottom-nav button small{white-space:nowrap}.profile-hero{display:flex;align-items:center;gap:22px;padding:8px 0 22px;border-bottom:1px solid var(--line);margin-bottom:22px}.profile-hero-copy h2{font:600 26px Oswald;margin:5px 0}.profile-hero-copy .muted{margin:0 0 12px}.profile-form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.profile-bio-field{grid-column:1/-1}.profile-actions{display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap;margin-top:18px}.profile-access-note{display:flex;align-items:center;gap:14px;margin-top:16px}.profile-access-note p{margin:5px 0 0;font-size:12px;line-height:1.5}.profile-access-note .role-icon{flex:0 0 42px}.profile-panel{max-width:820px}.profile-avatar-wrap{flex:0 0 112px}.profile-avatar-wrap img{display:none}.profile-avatar-wrap img.visible{display:block}.profile-avatar-wrap img.visible+#profileInitial{display:none}.page.active{animation:pageFade .16s ease-out}@keyframes pageFade{from{opacity:.65;transform:translateY(3px)}to{opacity:1;transform:none}}@media(max-width:560px){.profile-hero{align-items:flex-start;gap:14px}.profile-avatar-wrap{width:84px;height:84px;flex-basis:84px;font-size:32px}.profile-form-grid{grid-template-columns:1fr}.profile-bio-field{grid-column:auto}.profile-actions>*{flex:1 1 100%}.profile-access-note{align-items:flex-start}}@media(prefers-reduced-motion:reduce){.page.active{animation:none}}.sf-nav-badge{margin-left:auto;min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:#da030a;color:#fff;font:700 10px/18px 'DM Sans',sans-serif;font-style:normal;text-align:center}.bottom-nav button{position:relative}.bottom-nav .sf-nav-badge{position:absolute;top:4px;right:6px;margin:0}.notice-card{background:#000000;border-color:#3d3d3d;border-left-color:#da030a;color:#ffffff}.pill-tag{background:#111111}.sf-confirm-dialog{background:#000000;color:#ffffff;border:1px solid #da030a;border-radius:16px;padding:20px;max-width:min(92vw,380px)}.sf-confirm-dialog::backdrop{background:rgba(0,0,0,.72)}.sf-confirm-dialog p{margin:0 0 16px;line-height:1.55}.sf-confirm-dialog textarea{width:100%;background:#111111;color:#ffffff;border:1px solid #3d3d3d;border-radius:10px;padding:10px;margin-bottom:14px}`;document.head.append(style);
+ const style=document.createElement('style');style.textContent=`.pill-tag{font-size:calc(12.5px * var(--user-font-scale,1));color:#ff6b6b;border:1px solid #da030a;border-radius:30px;padding:6px 10px}.profile-panel{max-width:650px}.profile-avatar-wrap{width:112px;height:112px;border-radius:50%;border:2px solid #da030a;background:#111111;display:grid;place-items:center;margin:0 auto 20px;overflow:visible;color:#ff6b6b;font:600 42px Oswald;position:relative}.profile-avatar-wrap img{width:100%;height:100%;object-fit:cover;display:none}.profile-avatar-wrap img.visible{display:block}.profile-avatar-wrap img.visible+#profileInitial{display:none}.notice-card{background:var(--surface);border:1px solid var(--line);border-left:3px solid #da030a;border-radius:13px;padding:16px}.notice-card h3{margin:0 0 7px;font:600 19px Oswald}.notice-card p{color:#c9c9c9;line-height:1.55;margin:0}.notice-card small{display:block;color:var(--muted);margin-top:10px}.chat-leave{display:flex;justify-content:space-between;gap:8px;padding:8px 12px;border-top:1px solid #3d3d3d}.chat-unread-action{background:#111111;border:1px solid #3d3d3d;color:#ffffff;border-radius:9px;padding:7px 9px;font-size:calc(12.5px * var(--user-font-scale,1));white-space:nowrap}.chat-seen{display:block;color:#ff6b6b;font-size:11px;text-align:right;margin-top:5px}.chat-leave button{background:transparent;border:1px solid #3d3d3d;border-radius:9px;color:#ffffff;padding:7px 9px;font-size:calc(12.5px * var(--user-font-scale,1))}.chat-attachment{display:block;max-width:210px;max-height:170px;border-radius:10px;margin-top:7px}.chat-file-link{display:inline-block;margin-top:7px;color:#ff6b6b;font-size:11px}.bottom-nav{overflow-x:auto;justify-content:flex-start;gap:5px}.bottom-nav button{flex:0 0 68px}.bottom-nav button small{white-space:nowrap}.profile-hero{display:flex;align-items:center;gap:22px;padding:8px 0 22px;border-bottom:1px solid var(--line);margin-bottom:22px}.profile-hero-copy h2{font:600 26px Oswald;margin:5px 0}.profile-hero-copy .muted{margin:0 0 12px}.profile-form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.profile-bio-field{grid-column:1/-1}.profile-actions{display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap;margin-top:18px}.profile-access-note{display:flex;align-items:center;gap:14px;margin-top:16px}.profile-access-note p{margin:5px 0 0;font-size:12px;line-height:1.5}.profile-access-note .role-icon{flex:0 0 42px}.profile-panel{max-width:820px}.profile-avatar-wrap{flex:0 0 112px}.profile-avatar-wrap img{display:none}.profile-avatar-wrap img.visible{display:block}.profile-avatar-wrap img.visible+#profileInitial{display:none}.page.active{animation:pageFade .16s ease-out}@keyframes pageFade{from{opacity:.65;transform:translateY(3px)}to{opacity:1;transform:none}}@media(max-width:560px){.profile-hero{align-items:flex-start;gap:14px}.profile-avatar-wrap{width:84px;height:84px;flex-basis:84px;font-size:32px}.profile-form-grid{grid-template-columns:1fr}.profile-bio-field{grid-column:auto}.profile-actions>*{flex:1 1 100%}.profile-access-note{align-items:flex-start}}@media(prefers-reduced-motion:reduce){.page.active{animation:none}}.sf-nav-badge{margin-left:auto;min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:#da030a;color:#fff;font:700 10px/18px 'DM Sans',sans-serif;font-style:normal;text-align:center}.bottom-nav button{position:relative}.bottom-nav .sf-nav-badge{position:absolute;top:4px;right:6px;margin:0}.notice-card{background:#000000;border-color:#3d3d3d;border-left-color:#da030a;color:#ffffff}.pill-tag{background:#111111}.sf-confirm-dialog{background:#000000;color:#ffffff;border:1px solid #da030a;border-radius:16px;padding:20px;max-width:min(92vw,380px)}.sf-confirm-dialog::backdrop{background:rgba(0,0,0,.72)}.sf-confirm-dialog p{margin:0 0 16px;line-height:1.55}.sf-confirm-dialog textarea{width:100%;background:#111111;color:#ffffff;border:1px solid #3d3d3d;border-radius:10px;padding:10px;margin-bottom:14px}`;document.head.append(style);
  const oldShow=window.showPage; // showPage is a global function declaration in the base prototype
  pages.forEach(([id])=>document.querySelectorAll(`[data-page="${id}"]`).forEach(b=>b.addEventListener('click',()=>{showPage(id);if(id==='calendar'){renderCalendar();markNoticesRead(eventNotifications())}if(id==='games')renderGames();if(id==='notices')renderNotices();if(id==='notifications')renderNotifications();if(id==='profile')loadProfile()})));
  const localDateKey=(date=new Date())=>[date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');let calendarCursor=new Date();calendarCursor.setDate(1);let selectedCalendarDate=localDateKey();
@@ -273,7 +302,7 @@
    const events=[...state.trainings.filter(t=>!t.archivedAt).map(x=>({date:x.date,time:x.time||'',title:x.name||'Treinamento',place:x.place||'',kind:'Treino'})),...state.games.map(g=>({date:g.date,time:g.time||'',title:'Santa Força × '+(g.opponent||'Adversário'),place:g.place||'',kind:'Jogo'}))].filter(e=>e.date);
    const selected=events.filter(e=>e.date===selectedCalendarDate).sort((a,b)=>a.time.localeCompare(b.time));
    const selectedLabel=new Date(selectedCalendarDate+'T12:00:00').toLocaleDateString('pt-BR',{day:'2-digit',month:'long',year:'numeric'});$('calendarSelectedLabel').textContent='Atividades · '+selectedLabel;
-   $('calendarList').innerHTML=selected.length?selected.map(e=>`<article class="calendar-event-card"><div class="calendar-event-icon">🏀</div><div class="card-main"><strong>${esc(e.title)}</strong><small>${esc(e.time||'Horário a definir')} · ${esc(e.place||'Local a definir')}</small></div><span class="pill-tag">${esc(e.kind)}</span></article>`).join(''):(window.SF_AUTH_USER?.demo?'<div class="empty-state">Nenhuma atividade de exemplo para este dia.</div>':cloudDataReady?'<div class="empty-state">Nenhuma atividade cadastrada para este dia.</div>':'<div class="empty-state">Carregando agenda compartilhada…</div>');
+   $('calendarList').innerHTML=selected.length?selected.map(e=>`<article class="calendar-event-card"><div class="calendar-event-icon" aria-hidden="true">◉</div><div class="card-main"><strong>${esc(e.title)}</strong><small>${esc(e.time||'Horário a definir')} · ${esc(e.place||'Local a definir')}</small></div><span class="pill-tag">${esc(e.kind)}</span></article>`).join(''):(window.SF_AUTH_USER?.demo?'<div class="empty-state">Nenhuma atividade de exemplo para este dia.</div>':cloudDataReady?'<div class="empty-state">Nenhuma atividade cadastrada para este dia.</div>':'<div class="empty-state">Carregando agenda compartilhada…</div>');
  }
  $('calendarPrev').addEventListener('click',()=>{calendarCursor.setMonth(calendarCursor.getMonth()-1);selectedCalendarDate=localDateKey(calendarCursor);renderCalendar()});$('calendarNext').addEventListener('click',()=>{calendarCursor.setMonth(calendarCursor.getMonth()+1);selectedCalendarDate=localDateKey(calendarCursor);renderCalendar()});
  function renderGames(){const box=$('gameList');if(!box)return;const demoGames=!!window.SF_AUTH_USER?.demo;box.innerHTML=!cloudDataReady&&!state.games.length?'<div class="empty-state">Carregando jogos…</div>':state.games.length?state.games.slice().sort((a,b)=>(a.date||'').localeCompare(b.date||'')).map(g=>`<article class="notice-card"><div class="panel-head"><h3>Santa Força × ${esc(g.opponent)}</h3>${demoGames?'':`<div class="card-actions"><button class="icon-btn" type="button" data-edit-game="${esc(g.id)}" aria-label="Editar jogo">✎</button><button class="icon-btn danger" type="button" data-del-game="${esc(g.id)}" aria-label="Excluir jogo">×</button></div>`}</div><p>${esc(g.date)} ${esc(g.time||'')} · ${esc(g.place||'Local a definir')}</p><p><b>Placar:</b> ${esc(g.us??'—')} × ${esc(g.them??'—')}</p><small>Convocados: ${esc(g.roster||'A definir')}</small></article>`).join(''):(demoGames?'<div class="empty-state">Nenhum jogo de exemplo nesta demonstração.</div>':'<div class="empty-state">Nenhum jogo cadastrado. Adicione uma partida ou competição.</div>');box.querySelectorAll('[data-edit-game]').forEach(b=>b.onclick=()=>openGame(state.games.find(x=>x.id===b.dataset.editGame)));box.querySelectorAll('[data-del-game]').forEach(b=>b.onclick=async()=>{if(await askConfirm('Excluir este jogo?'))toast('A exclusão precisa da conexão com a nuvem e não foi feita neste aparelho.')})}
@@ -285,7 +314,7 @@
  document.querySelectorAll('[data-notice-close]').forEach(b=>b.onclick=()=>$('noticeDialog').close());$('noticeForm').onsubmit=e=>{e.preventDefault();if(!$('noticeTitle').value.trim()||!$('noticeBody').value.trim()){toast('Preencha título e mensagem.');return}toast('Sem conexão com a nuvem: o comunicado não foi publicado neste aparelho.');}; // publicação real é interceptada pela camada cloud
  function currentAccount(){const auth=window.SF_AUTH_USER||null;return auth?{id:auth.id,role:auth.role,name:auth.displayName||auth.fullName||auth.nickname||'Atleta'}:{id:'',role:'guest',name:''}}
  function profileDefaults(){const a=currentAccount();return {nickname:a.name,fullName:a.name,number:'',position:'',bio:'',photo:'',role:a.role,updatedAt:null}}
- function profileStorageKey(){const a=currentAccount();return a.id?'sf-profile:'+a.id:'sf-profile:guest'}
+ function profileStorageKey(uid){const id=uid||currentAccount().id;return id?'sf-profile:'+id:'sf-profile:guest'}
 
  // ---- Perfil na conta (Supabase) -------------------------------------
  // O perfil (foto, nickname, nome, número, posição, bio) é gravado em
@@ -301,25 +330,28 @@
  function rowToProfile(row){if(!row)return null;return{nickname:row.nickname||'',fullName:row.full_name||row.display_name||'',number:row.jersey_number==null?'':String(row.jersey_number),position:row.position||'',bio:row.bio||'',photo:row.photo_data||'',updatedAt:row.updated_at||null}}
  const profileHasData=p=>!!(p&&(p.photo||p.bio||p.position||p.number||(p.nickname&&p.nickname!=='Atleta')));
  async function fetchCloudProfile(userId){
-  const client=await supabaseClient();if(!client||!userId)return null;
-  let {data,error}=await client.from('profiles').select(PROFILE_COLUMNS).eq('user_id',userId).maybeSingle();
-  if(error&&isMissingColumnError(error))({data,error}=await client.from('profiles').select(PROFILE_COLUMNS_SEM_FOTO).eq('user_id',userId).maybeSingle());
+  const client=await withTimeout(supabaseClient(),10000);if(!client||!userId)return null;
+  let {data,error}=await withTimeout(client.from('profiles').select(PROFILE_COLUMNS).eq('user_id',userId).maybeSingle());
+  if(error&&isMissingColumnError(error))({data,error}=await withTimeout(client.from('profiles').select(PROFILE_COLUMNS_SEM_FOTO).eq('user_id',userId).maybeSingle()));
   if(error)throw error;
   return rowToProfile(data);
  }
- async function saveCloudProfile(profile){
+ async function saveCloudProfile(profile,uid){
   const account=currentAccount();
+  const ownerId=uid||account.id;
   if(window.SF_AUTH_USER?.demo)throw new Error('demonstração');
-  if(!account.id)throw new Error('sem conta conectada');
-  const client=await supabaseClient();
-  if(!client)throw new Error('Supabase indisponível');
+  if(!ownerId)throw new Error('sem conta conectada');
+  if(String(account.id)!==String(ownerId))throw new Error('a conta mudou durante o salvamento; nada foi gravado na conta nova');
+  const client=await withTimeout(supabaseClient(),10000);
+  if(!client)throw new Error('Conexão com a conta indisponível');
+  if(String(currentAccount().id)!==String(ownerId))throw new Error('a conta mudou durante o salvamento; nada foi gravado na conta nova');
   const row=profileToRow(profile);
   if(row.photo_data&&row.photo_data.length>400000)throw new Error('foto grande demais para salvar na conta');
-  let {data,error}=await client.from('profiles').update(row).eq('user_id',account.id).select('user_id,updated_at');
+  let {data,error}=await withTimeout(client.from('profiles').update(row).eq('user_id',ownerId).select('user_id,updated_at'));
   let photoSaved=true;
   if(error&&isMissingColumnError(error)){ // migração da foto ainda não rodada
    const {photo_data,...semFoto}=row;
-   ({data,error}=await client.from('profiles').update(semFoto).eq('user_id',account.id).select('user_id,updated_at'));
+   ({data,error}=await withTimeout(client.from('profiles').update(semFoto).eq('user_id',ownerId).select('user_id,updated_at')));
    photoSaved=false;
   }
   if(error)throw error;
@@ -327,7 +359,7 @@
   return {photoSaved,updatedAt:data[0]?.updated_at||row.updated_at};
  }
  let cloudProfileSyncFor='',cloudProfileSyncPromise=null,cloudProfileLastSyncAt=0;
- let profileSaveInFlight=false,deferredCloudProfile=null,deferredNotifiedFor='';
+ let profileSaveInFlight=false,deferredCloudProfile=null,deferredCloudProfileFor='',deferredNotifiedFor='';
  // Atualiza o perfil na sessão (outro aparelho) sem atropelar salvamento
  // local mais novo: salvamento local ainda não confirmado na nuvem fica
  // marcado pendingSync e nunca é sobrescrito pela cópia da nuvem; sem
@@ -340,13 +372,14 @@
   if(cloudProfileSyncPromise&&cloudProfileSyncFor===account.id)return cloudProfileSyncPromise;
   if(!force&&cloudProfileSyncFor===account.id&&Date.now()-cloudProfileLastSyncAt<10000)return Promise.resolve(false);
   cloudProfileSyncFor=account.id;cloudProfileLastSyncAt=Date.now();
-  const baseAtStart=read(profileStorageKey(),null)?.cloudUpdatedAt||null;
+  const baseAtStart=read(profileStorageKey(account.id),null)?.cloudUpdatedAt||null;
   cloudProfileSyncPromise=(async()=>{
    try{
     const cloud=await fetchCloudProfile(account.id);
     if(!cloud)return false;
     if(profileSaveInFlight)return false;
-    const local=read(profileStorageKey(),null);
+    if(String(currentAccount().id)!==String(account.id))return false; // trocou de conta: descarta
+    const local=read(profileStorageKey(account.id),null);
     // Salvamos neste aparelho enquanto a leitura vinha e ela trouxe a
     // versão anterior ao salvamento: leitura velha, ignora.
     if(local?.cloudUpdatedAt&&local.cloudUpdatedAt!==baseAtStart&&cloud.updatedAt===baseAtStart)return false;
@@ -359,8 +392,8 @@
        toast('Seu perfil foi alterado em outro aparelho, mas há um salvamento deste aparelho ainda não enviado. Ele foi mantido; salve o perfil de novo para enviar esta versão.')}
       return false;
      }
-     const result=await saveCloudProfile({...profileDefaults(),...local}).catch(()=>null);
-     if(result)write(profileStorageKey(),{...local,pendingSync:false,cloudUpdatedAt:result.updatedAt});
+     const result=await saveCloudProfile({...profileDefaults(),...local},account.id).catch(()=>null);
+     if(result)write(profileStorageKey(account.id),{...local,pendingSync:!result.photoSaved,photoPending:!result.photoSaved,cloudUpdatedAt:result.updatedAt});
      return false;
     }
     if(profileHasData(local)&&!local.cloudUpdatedAt){
@@ -369,23 +402,24 @@
      // sobe — nunca é sobrescrito. Depois disso as marcas assumem.
      const localTime=Date.parse(local?.updatedAt||'')||0,cloudTime=Date.parse(cloud.updatedAt||'')||0;
      if(localTime>cloudTime||!profileHasData(cloud)){
-      const result=await saveCloudProfile({...profileDefaults(),...local}).catch(()=>null);
-      if(result)write(profileStorageKey(),{...local,pendingSync:false,cloudUpdatedAt:result.updatedAt});
+      const result=await saveCloudProfile({...profileDefaults(),...local},account.id).catch(()=>null);
+      if(result)write(profileStorageKey(account.id),{...local,pendingSync:!result.photoSaved,photoPending:!result.photoSaved,cloudUpdatedAt:result.updatedAt});
       return false;
      }
     }
     if(local&&local.cloudUpdatedAt&&!cloudChanged)return false; // já é a versão atual
-    const merged={...profileDefaults(),...cloud,role:account.role,pendingSync:false,cloudUpdatedAt:cloud.updatedAt};
+    const merged={...profileDefaults(),...cloud,role:account.role,pendingSync:!!local?.photoPending,photoPending:!!local?.photoPending,photo:local?.photoPending&&local.photo?local.photo:cloud.photo,cloudUpdatedAt:cloud.updatedAt};
     if($('profileEditor')&&!$('profileEditor').hidden){
      // Editando agora: não troca os campos debaixo do usuário; aplica
      // ao fechar/descartar a edição (loadProfile).
-     deferredCloudProfile=merged;
+     deferredCloudProfile=merged;deferredCloudProfileFor=account.id;
      if(deferredNotifiedFor!==cloud.updatedAt){deferredNotifiedFor=cloud.updatedAt;
       toast('Seu perfil foi atualizado em outro aparelho. A nova versão aparece ao fechar a edição sem salvar.')}
      return false;
     }
     deferredCloudProfile=null;
-    write(profileStorageKey(),merged);
+    if(String(currentAccount().id)!==String(account.id))return false;
+    write(profileStorageKey(account.id),merged);
     state.profile=merged;
     loadProfile();
     return true;
@@ -400,15 +434,28 @@
  // honesto de 60s só com a aba visível e conta conectada).
  document.addEventListener?.('visibilitychange',()=>{if(!document.hidden)syncProfileFromCloud()});
  window.addEventListener('focus',()=>syncProfileFromCloud());
+ window.addEventListener('online',()=>syncProfileFromCloud(true)); // edição offline sobe ao voltar a conexão
+ // Perfil x ficha: ADM editou a ficha vinculada -> perfil acompanha
+ // (sem atropelar edição local pendente). O caminho inverso (salvar
+ // perfil sendo ADM) atualiza a ficha no handler de salvar.
+ window.addEventListener('sf:athletes-updated',()=>{
+  const auth=window.SF_AUTH_USER;if(!auth||auth.demo||!auth.athleteId)return;
+  const ficha=[...(window.SF_APP_DATA?.athletes||[]),...(window.SF_APP_DATA?.archivedAthletes||[])].find(a=>String(a.id)===String(auth.athleteId));
+  if(!ficha)return;
+  const local=read(profileStorageKey(auth.id),null);
+  if(!local||local.pendingSync)return;
+  const next={...local,fullName:ficha.name||local.fullName,number:ficha.jerseyNumber==null||ficha.jerseyNumber===''?local.number:String(ficha.jerseyNumber),position:ficha.position||local.position};
+  if(next.fullName!==local.fullName||next.number!==local.number||next.position!==local.position){write(profileStorageKey(auth.id),next);state.profile=next;if($('profileEditor')?.hidden)loadProfile()}
+ });
  const profilePollTimer=setInterval(()=>{if(!document.hidden)syncProfileFromCloud()},60000);
  profilePollTimer?.unref?.();
  let pendingPhoto=null;
  function loadProfile(){
   const nicknameInput=$('profileNickname');if(!nicknameInput)return;
   if(deferredCloudProfile&&!profileSaveInFlight&&!window.SF_AUTH_USER?.demo){
-   const localNow=read(profileStorageKey(),null);
-   if(!localNow?.pendingSync){write(profileStorageKey(),deferredCloudProfile);deferredCloudProfile=null}
-  }
+   if(String(deferredCloudProfileFor)!==String(currentAccount().id)){deferredCloudProfile=null;deferredCloudProfileFor=''}
+   else{const localNow=read(profileStorageKey(),null);
+   if(!localNow?.pendingSync){write(profileStorageKey(),deferredCloudProfile);deferredCloudProfile=null;deferredCloudProfileFor=''}}}
   const account=currentAccount(),demoProfile=!!window.SF_AUTH_USER?.demo;
   const stored=demoProfile
    ?{nickname:'atleta',fullName:'Atleta (demonstração)',number:'10',position:'Armador',bio:'Perfil de exemplo da demonstração do site. Sem conta e somente leitura: nada é salvo.',photo:''}
@@ -425,9 +472,9 @@
   const profileEyebrow=document.querySelector('.profile-page-heading .eyebrow');
   if(profileEyebrow)profileEyebrow.textContent=demoProfile?'DEMONSTRAÇÃO · PERFIL DE EXEMPLO':'SUA CONTA SANTA FORÇA';
   const profileIntro=document.querySelector('.profile-page-heading .muted');
-  if(profileIntro)profileIntro.textContent=demoProfile?'Foto, nickname e dados de exemplo. Na conta real, ficam salvos na sua conta.':'Foto, nickname e dados salvos na sua conta.';
+  if(profileIntro)profileIntro.textContent=demoProfile?'Foto, apelido e dados de exemplo. Na conta real, ficam salvos na sua conta.':'Foto, apelido e dados salvos na sua conta.';
   const storageNote=$('profileStorageNote');
-  if(storageNote)storageNote.textContent=demoProfile?'Demonstração somente leitura: este perfil é de exemplo e nada é salvo neste aparelho nem no servidor. Crie sua conta gratuita de atleta para ter um perfil de verdade.':'Ao salvar, o perfil fica gravado na sua conta no Supabase e volta ao entrar em qualquer aparelho.';
+  if(storageNote){const ficha=(!demoProfile&&window.SF_AUTH_USER?.athleteId)?[...(window.SF_APP_DATA?.athletes||[]),...(window.SF_APP_DATA?.archivedAthletes||[])].find(a=>String(a.id)===String(window.SF_AUTH_USER.athleteId)):null;const diverge=ficha&&((ficha.jerseyNumber!=null&&ficha.jerseyNumber!==''&&String(ficha.jerseyNumber)!==String(profile.number||''))||(ficha.position&&ficha.position!==profile.position));storageNote.textContent=demoProfile?'Demonstração somente leitura: este perfil é de exemplo e nada é salvo neste aparelho nem no servidor. Crie sua conta gratuita de atleta para ter um perfil de verdade.':profile.pendingSync?'Há um salvamento deste perfil ainda não confirmado na conta (guardado neste aparelho). Ele sobe sozinho quando a conexão voltar; a nuvem não passa por cima dele.':diverge?`Atenção: número/posição deste perfil diferem da sua ficha esportiva (camisa ${ficha.jerseyNumber??'—'}, ${ficha.position||'posição não informada'}), que é controlada pela administração. Ao salvar sendo administrador, a ficha é atualizada junto.`:'Ao salvar, o perfil fica gravado na sua conta e volta ao entrar em qualquer aparelho.'}
   const editButton=$('editProfileButton');
   if(editButton)editButton.textContent=demoProfile?'Perfil de exemplo (somente leitura)':'Editar Perfil';
   document.querySelectorAll('.profile-stat-grid small').forEach((el,i)=>{
@@ -575,8 +622,40 @@
  $('removeProfilePhoto')?.addEventListener('click',()=>{if(window.SF_AUTH_USER?.demo){toast('Demonstração somente leitura: este perfil é de exemplo e nada é salvo.');return}pendingPhoto='';$('profilePhotoPreview').removeAttribute('src');$('profilePhotoPreview').classList.remove('visible');toast('Foto removida da edição. Salve para confirmar.')});
  $('profileBio')?.addEventListener('input',e=>$('profileBioCount').textContent=String(e.target.value.length));
  $('profileCancel')?.addEventListener('click',loadProfile);
- $('saveProfile')?.addEventListener('click',async()=>{if(window.SF_AUTH_USER?.demo){toast('Demonstração somente leitura: o perfil de exemplo não é salvo neste aparelho nem no servidor.');return}const nickname=$('profileNickname').value.trim(),fullName=$('profileFullName').value.trim(),number=$('profileNumber').value.trim();if(!nickname){toast('Informe um nickname.');$('profileNickname').focus();return}if(number&&!/^\d{1,3}$/.test(number)){toast('O número da camisa deve ter até 3 dígitos.');$('profileNumber').focus();return}const next={...state.profile,nickname,fullName,number,position:$('profilePosition').value,bio:$('profileBio').value.trim().slice(0,240),photo:pendingPhoto||'',role:currentAccount().role,updatedAt:new Date().toISOString()};if(!write(profileStorageKey(),next))return;state.profile=next;loadProfile();if(window.renderDashboard)window.renderDashboard();const btn=$('saveProfile');if(btn)btn.disabled=true;try{const result=await saveCloudProfile(next);cloudProfileSyncFor=currentAccount().id;toast(result.photoSaved?'Perfil salvo na sua conta.':'Perfil salvo na sua conta, mas a foto ficou só neste aparelho.')}catch(err){console.warn('Falha ao salvar perfil na conta',err);toast('Sem conexão com a conta: o perfil ficou salvo só neste aparelho.')}finally{if(btn)btn.disabled=false}});
- let renderingNotifications=false;function renderNotifications(){if(renderingNotifications)return;renderingNotifications=true;try{renderNotificationsInner()}finally{renderingNotifications=false}}function renderNotificationsInner(){const box=$('notificationList');if(!box)return;reconcileNotifications();maybeBaselineAll();const all=visibleNotifications();if(document.getElementById('page-notifications')?.classList.contains('active'))markNoticesRead(all);const truncatedWarn=window.SF_LIST_TRUNCATED&&Object.keys(window.SF_LIST_TRUNCATED).some(k=>window.SF_LIST_TRUNCATED[k])?'<div class="empty-state" role="status">Mostrando os avisos mais recentes; há registros mais antigos na nuvem além do limite de leitura desta tela.</div>':'';box.innerHTML=truncatedWarn+(all.length?all.map(n=>`<article class="notice-card"><h3>${esc(n.title)}</h3><p>${esc(n.body)}</p><small>${esc(n.date||'Aviso')} · ${esc(n.kindLabel||'Comunicado do ADM')}</small></article>`).join(''):(cloudDataReady?'<div class="empty-state">Você não tem notificações por enquanto.</div>':'<div class="empty-state">Carregando avisos…</div>'));updateBadges()}
+ $('saveProfile')?.addEventListener('click',async()=>{
+  if(window.SF_AUTH_USER?.demo){toast('Demonstração somente leitura: o perfil de exemplo não é salvo neste aparelho nem no servidor.');return}
+  if(profileSaveInFlight)return;
+  const ownerId=currentAccount().id;
+  if(!ownerId){toast('Entre com sua conta para salvar o perfil.');return}
+  const nickname=$('profileNickname').value.trim(),fullName=$('profileFullName').value.trim(),number=$('profileNumber').value.trim();
+  if(!nickname){toast('Informe um nickname.');$('profileNickname').focus();return}
+  if(number&&!/^\d{1,3}$/.test(number)){toast('O número da camisa deve ter até 3 dígitos.');$('profileNumber').focus();return}
+  const previous=read(profileStorageKey(ownerId),null);
+  const next={...state.profile,nickname,fullName,number,position:$('profilePosition').value,bio:$('profileBio').value.trim().slice(0,240),photo:pendingPhoto||'',role:currentAccount().role,updatedAt:new Date().toISOString(),pendingSync:true,photoPending:!!previous?.photoPending,cloudUpdatedAt:previous?.cloudUpdatedAt||null};
+  // Marca pendente ANTES de enviar: edição offline nunca é
+  // sobrescrita pela nuvem e sobe no retry (online/foco/minuto).
+  if(!write(profileStorageKey(ownerId),next))return;
+  state.profile=next;loadProfile();if(window.renderDashboard)window.renderDashboard();
+  const btn=$('saveProfile');if(btn)btn.disabled=true;
+  profileSaveInFlight=true;
+  try{
+   const result=await saveCloudProfile(next,ownerId);
+   const confirmed={...next,pendingSync:!result.photoSaved,photoPending:!result.photoSaved,cloudUpdatedAt:result.updatedAt};
+   write(profileStorageKey(ownerId),confirmed);
+   if(String(currentAccount().id)===String(ownerId)){state.profile=confirmed;cloudProfileSyncFor=ownerId;loadProfile()}
+   // ADM salvando o próprio perfil vinculado: ficha acompanha.
+   const auth=window.SF_AUTH_USER;
+   if(auth?.role==='admin'&&auth.athleteId&&window.SF_DATA&&String(auth.id)===String(ownerId)){
+    try{await window.SF_DATA.update('athletes',auth.athleteId,{name:fullName||nickname,jersey_number:number===''?null:Number(number),position:next.position||null});window.SF_CLOUD_APP?.refresh?.athletes?.()}
+    catch(e){console.warn('Perfil salvo, ficha não acompanhou',e);toast('Perfil salvo na conta, mas a ficha esportiva não acompanhou: confira a ficha do atleta.')}
+   }
+   toast(result.photoSaved?'Perfil salvo na sua conta.':'Perfil salvo na sua conta, mas a foto ficou só neste aparelho (pendente).');
+  }catch(err){
+   console.warn('Falha ao salvar perfil na conta',err);
+   toast('Sem confirmação da conta: o perfil ficou guardado neste aparelho como pendente e sobe sozinho quando a conexão voltar.');
+  }finally{profileSaveInFlight=false;if(btn)btn.disabled=false}
+ });
+ let renderingNotifications=false;function renderNotifications(){if(renderingNotifications)return;renderingNotifications=true;try{renderNotificationsInner()}finally{renderingNotifications=false}}function renderNotificationsInner(){const box=$('notificationList');if(!box)return;reconcileNotifications();maybeBaselineAll();const all=visibleNotifications();if(document.getElementById('page-notifications')?.classList.contains('active'))markNoticesRead(all);const truncatedWarn=window.SF_LIST_TRUNCATED&&Object.keys(window.SF_LIST_TRUNCATED).some(k=>window.SF_LIST_TRUNCATED[k])?'<div class="empty-state" role="status">Mostrando os avisos mais recentes; há registros mais antigos na nuvem além do limite de leitura desta tela.</div>':'';const shown=all.slice(0,200);const moreWarn=all.length>shown.length?`<div class="empty-state" role="status">Mostrando os ${shown.length} avisos mais recentes de ${all.length}; o contador do sininho considera todos.</div>`:'';box.innerHTML=truncatedWarn+moreWarn+(all.length?shown.map(n=>`<article class="notice-card"><h3>${esc(n.title)}</h3><p>${esc(n.body)}</p><small>${esc(n.date||'Aviso')} · ${esc(n.kindLabel||'Comunicado do ADM')}</small></article>`).join(''):(cloudDataReady?'<div class="empty-state">Você não tem notificações por enquanto.</div>':'<div class="empty-state">Carregando avisos…</div>'));updateBadges()}
  $('clearNotifications').onclick=async()=>{
  const btn=$('clearNotifications');if(btn.disabled)return;
  const all=visibleNotifications();
@@ -618,6 +697,6 @@ function setCloudData(data){if(!data||typeof data!=='object')return;
  if((Array.isArray(data.trainings)||Array.isArray(data.games))&&(demoUser||(window.SF_MODULE_STATUS?.trainings?.status==='ready'&&window.SF_MODULE_STATUS?.games?.status==='ready')))eventsAuthoritative=true;
  reconcileNotifications();maybeBaselineAll();dispatchReadSeed();
  renderCalendar();renderGames();renderNotices();renderNotifications();updateBadges();if($('page-profile')?.classList.contains('active')&&$('profileEditor')?.hidden)loadProfile()}
-window.sfEnhancements={renderCalendar,renderGames,renderNotices,renderNotifications,loadProfile,setCloudData,updateBadges,syncProfileFromCloud,saveCloudProfile,markNoticesRead,unreadCount};window.addEventListener("sf:data-restored",()=>{state.profile=read("sf-profile",{nickname:"Atleta",number:"",position:"",bio:"",photo:""});state.membership=read("sf-membership",{group:true,direct:true});renderCalendar();renderGames();renderNotices();renderNotifications();loadProfile()});
+window.sfEnhancements={renderCalendar,renderGames,renderNotices,renderNotifications,loadProfile,setCloudData,updateBadges,syncProfileFromCloud,saveCloudProfile,markNoticesRead,unreadCount};window.addEventListener("sf:data-restored",()=>{loadLocalNotifState();state.profile=read(profileStorageKey(),{nickname:"Atleta",number:"",position:"",bio:"",photo:""});renderCalendar();renderGames();renderNotices();renderNotifications();loadProfile()});
  renderCalendar();renderGames();renderNotices();renderNotifications();loadProfile();
 })();

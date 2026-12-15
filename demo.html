@@ -2,9 +2,10 @@
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://unpkg.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://cdn.jsdelivr.net https://unpkg.com; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#000000">
-<title>Santa Força — Demonstração do aplicativo</title>
+<title>Santa Força — Demonstração (somente leitura)</title>
 <!-- demo.html é página SOMENTE DO SITE. Regra do dono: o aplicativo
      nativo (APK/Capacitor) não tem demonstração. RECOMENDAÇÃO PARA O
      WORKFLOW DO APK (outro agente): tirar "demo.html" da WWW_ALLOWLIST
@@ -31,11 +32,11 @@
   if(native)document.documentElement.classList.add('sf-native-blocked');
 })();
 </script>
-<link rel="icon" href="./santa-forca-simbolo.png">
+<link rel="icon" href="./santa-forca-icone-192.png">
 <style>
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;background:#000000;color:#ffffff}
 header{position:sticky;top:0;background:rgba(0,0,0,.96);border-bottom:1px solid #41191c;padding:12px 16px;display:flex;align-items:center;gap:12px;z-index:5}
-header img{width:44px;height:44px;object-fit:contain;background:transparent;border:0;filter:drop-shadow(0 2px 8px rgba(225,0,18,.35));transform:scale(1.18)}
+header img{width:44px;height:44px;object-fit:contain;background:transparent;border:0}
 header b{font-size:18px;letter-spacing:.04em}header small{display:block;color:#d9d9d9}
 .bell{margin-left:auto;position:relative;background:#101010;border:1px solid #93000c;color:#ffffff;border-radius:50%;width:44px;height:44px;font-size:19px;cursor:pointer}
 .bell i{position:absolute;top:-4px;right:-4px;background:#e10012;color:#fff;font:700 11px/18px system-ui;min-width:18px;height:18px;border-radius:999px;font-style:normal;padding:0 4px}
@@ -49,7 +50,7 @@ h1{margin:12px 0 6px;font-size:28px}.muted{color:#d9d9d9;line-height:1.55}
 .stat b{font-size:26px;display:block}.stat small{color:#d9d9d9}
 .page{display:none}.page.active{display:block;animation:fade .18s ease-out}@keyframes fade{from{opacity:.5}to{opacity:1}}
 nav{position:fixed;left:0;right:0;bottom:0;background:rgba(0,0,0,.97);border-top:1px solid #41191c;display:flex;justify-content:space-around;padding:8px 4px calc(8px + env(safe-area-inset-bottom))}
-nav button{background:none;border:0;color:#d9d9d9;font-size:11px;display:flex;flex-direction:column;align-items:center;gap:3px;cursor:pointer;padding:6px 8px;border-radius:10px}
+nav button{background:none;border:0;color:#d9d9d9;font-size:12px;min-height:52px;min-width:52px;display:flex;flex-direction:column;align-items:center;gap:3px;cursor:pointer;padding:6px 8px;border-radius:10px}
 nav button span{font-size:20px}nav button.active{color:#ffffff;background:#41070c}
 .msg{max-width:82%;padding:11px 14px;border-radius:16px;margin:9px 0;line-height:1.45}
 .msg.them{background:#181818;border:1px solid #41191c}.msg.me{background:#e10012;color:#ffffff;margin-left:auto}
@@ -77,8 +78,8 @@ input,textarea,select,[contenteditable]:not([contenteditable="false"]),[contente
 <body>
 <header>
  <img src="./santa-forca-simbolo.png" alt="Santa Força">
- <div><b>SANTA FORÇA</b><small>Projeto de Basquete · Demonstração</small></div>
- <button class="bell" onclick="show('avisos',document.querySelectorAll('nav button')[1])" aria-label="Notificações">🔔<i id="bellBadge">4</i></button>
+ <div><b>SANTA FORÇA</b><small>GESTÃO ESPORTIVA · Demonstração somente leitura</small></div>
+ <button class="bell" onclick="show('avisos',document.querySelectorAll('nav button')[1])" aria-label="Notificações"><span aria-hidden="true">♧</span><i id="bellBadge">4</i></button>
 </header>
 <section class="blocked" aria-live="polite">
  <span class="demo-tag">APLICATIVO SANTA FORÇA</span>
@@ -89,7 +90,7 @@ input,textarea,select,[contenteditable]:not([contenteditable="false"]),[contente
 <main>
  <section class="page active" id="inicio">
   <span class="demo-tag">DEMONSTRAÇÃO · VISÃO DO ATLETA</span>
-  <h1>Olá, Atleta! 🏀</h1>
+  <h1>Olá, Atleta!</h1>
   <p class="muted">Assim é o aplicativo do Santa Força por dentro. Toque nas opções embaixo pra conhecer cada parte. Os dados aqui são só de exemplo.</p>
   <div class="card"><span class="pill">Hoje tem treino</span><h3>Treinamento da equipe</h3><p>Hoje, às 19h, na quadra do projeto. Não esquece a garrafa de água!</p><small>Calendário · Treino</small></div>
   <div class="grid">
@@ -131,7 +132,7 @@ input,textarea,select,[contenteditable]:not([contenteditable="false"]),[contente
    <button type="button" id="tabDirect" role="tab" aria-selected="false" onclick="showChat('direct',this)">Administração (exemplo)</button>
   </div>
   <div class="chat-panel" id="chatGrupo">
-   <div class="msg them"><small>Comissão (exemplo)</small>Boa tarde, equipe! Treino hoje às 19h, não atrasem. 🏀</div>
+   <div class="msg them"><small>Comissão (exemplo)</small>Boa tarde, equipe! Treino hoje às 19h, não atrasem.</div>
    <div class="msg them"><small>Atleta (exemplo)</small>Presença confirmada!</div>
    <div class="msg me"><small>Você (exemplo)</small>Chego um pouco antes pra ajudar a montar a quadra.</div>
    <div class="msg them"><small>Comissão (exemplo)</small>Perfeito. Em 4 dias tem jogo, conto com todos.</div>
@@ -146,9 +147,9 @@ input,textarea,select,[contenteditable]:not([contenteditable="false"]),[contente
  <section class="page" id="perfil">
   <span class="demo-tag">SEU PERFIL</span>
   <h1>Meu perfil</h1>
-  <p class="muted">Sua foto, nickname, número da camisa e posição — salvos na sua conta, em qualquer aparelho.</p>
+  <p class="muted">Sua foto, apelido, número da camisa e posição — salvos na sua conta, em qualquer aparelho.</p>
   <div class="card" style="text-align:center">
-   <img src="./santa-forca-simbolo.png" alt="" style="width:104px;height:104px;object-fit:contain;background:transparent;border:0;filter:drop-shadow(0 3px 12px rgba(225,0,18,.35));transform:scale(1.14)">
+   <img src="./santa-forca-simbolo.png" alt="" style="width:104px;height:104px;object-fit:contain;background:transparent;border:0">
    <h3 style="margin-top:12px">Atleta Santa Força (exemplo)</h3>
    <p>@atleta · Camisa 10 · Armador</p>
    <small>Ao escolher a foto, você ajusta a área e o zoom igual ao Instagram.</small>
@@ -161,12 +162,12 @@ input,textarea,select,[contenteditable]:not([contenteditable="false"]),[contente
   <div class="note">Esta é só uma demonstração com dados de exemplo. No aplicativo de verdade, você cria sua conta gratuita de atleta e vê os avisos, treinos e jogos reais do projeto.</div>
  </section>
 </main>
-<nav>
- <button class="active" onclick="show('inicio',this)"><span>🏠</span>Início</button>
- <button onclick="show('avisos',this)"><span>🔔</span>Avisos</button>
- <button onclick="show('calendario',this)"><span>📅</span>Calendário</button>
- <button onclick="show('chat',this)"><span>💬</span>Chat</button>
- <button onclick="show('perfil',this)"><span>👤</span>Perfil</button>
+<nav aria-label="Navegação da demonstração">
+ <button class="active" aria-current="page" onclick="show('inicio',this)"><span aria-hidden="true">⌂</span>Início</button>
+ <button onclick="show('avisos',this)"><span aria-hidden="true">♧</span>Avisos</button>
+ <button onclick="show('calendario',this)"><span aria-hidden="true">▦</span>Calendário</button>
+ <button onclick="show('chat',this)"><span aria-hidden="true">✦</span>Chat</button>
+ <button onclick="show('perfil',this)"><span aria-hidden="true">♙</span>Perfil</button>
 </nav>
 <script>
 function showChat(kind,btn){
@@ -182,9 +183,16 @@ function show(id,btn){
  document.querySelectorAll('.page').forEach(p=>p.classList.toggle('active',p.id===id));
  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b===btn));
  if(id==='avisos')document.getElementById('bellBadge').style.display='none';
- document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-current',b===btn?'page':'false'));
+ document.querySelectorAll('nav button').forEach(b=>{if(b===btn)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});
  window.scrollTo({top:0,behavior:'smooth'});
 }
+['contextmenu','selectstart'].forEach(function(tipo){
+ document.addEventListener(tipo,function(e){
+  var t=e.target;
+  var liberado=t&&(t.closest&&t.closest('.msg,input,textarea'));
+  if(!liberado)e.preventDefault();
+ },true);
+});
 </script>
 </body>
 </html>

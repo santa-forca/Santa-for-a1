@@ -24,6 +24,13 @@
  * - "sf:signed-out" é disparado uma única vez quando uma conta publicada é
  *   encerrada (logout, expiração, logout em outra aba), para a UI e o
  *   Realtime desligarem junto com a sessão.
+ * - Abertura offline com sessão local válida: o último perfil confirmado
+ *   fica em cache POR UID (sf-account-cache:<uid>, sem token). Se a
+ *   consulta a profiles falhar por rede, a conta é publicada a partir
+ *   desse cache (offlineCached=true) e revalidada ao voltar a conexão,
+ *   no foco e a cada minuto — inclusive rebaixamento de papel com o app
+ *   aberto. Sem cache, dispara "sf:auth-offline" para a tela explicar,
+ *   em vez de prender a pessoa no login sem motivo.
  * - Logout com signOut falho (offline/CDN) apaga a sessão local e deixa
  *   marca persistente: a conta encerrada pelo usuário nunca volta por
  *   restauração/pageshow/online, só por login manual novo.
@@ -310,6 +317,31 @@
     return account ? [account.id, account.role, account.athleteId || "", account.email].join("|") : "";
   }
 
+  const ACCOUNT_CACHE_PREFIX = "sf-account-cache:";
+  function cacheAccount(account) {
+    if (!account?.id || account.demo) return;
+    try {
+      window.localStorage?.setItem(ACCOUNT_CACHE_PREFIX + encodeURIComponent(String(account.id)),
+        JSON.stringify({ ...account, cachedAt: new Date().toISOString() }));
+    } catch { /* cache é só para abertura offline */ }
+  }
+  function cachedAccount(userId) {
+    if (!userId) return null;
+    try {
+      const parsed = JSON.parse(window.localStorage?.getItem(
+        ACCOUNT_CACHE_PREFIX + encodeURIComponent(String(userId))) || "null");
+      if (!parsed || String(parsed.id) !== String(userId) || !normalizeRole(parsed.role)) return null;
+      return { ...parsed, role: normalizeRole(parsed.role), demo: false, offlineCached: true };
+    } catch { return null; }
+  }
+  function dispatchAuthOffline() {
+    try {
+      window.dispatchEvent(new CustomEvent("sf:auth-offline", { detail: {
+        message: "Sem conexão para confirmar sua conta agora. Sua sessão continua guardada neste aparelho: conecte na internet e o aplicativo entra sozinho, sem precisar digitar a senha de novo."
+      } }));
+    } catch { /* tela de login continua visível */ }
+  }
+
   function publishAccount(account) {
     // Defesa final do gate: nenhum caminho publica conta em recuperação.
     // O login manual limpa o gate antes de chamar publishAccount.
@@ -319,6 +351,7 @@
     if (signedOutMarkFor(account.id)) return null;
     const signature = signatureOf(account);
     currentAccount = account;
+    if (!account.offlineCached) cacheAccount(account);
     // Definidos antes do evento: quem ouve "sf:authenticated" (UI, carga
     // cloud, Realtime) já encontra SF_AUTH_USER.id/role corretos.
     window.SF_AUTH_USER = account;
@@ -438,25 +471,38 @@
         console.warn("SDK do Supabase não carregou de", source.url, error?.message || error);
       }
     }
+    if (lastError) console.error("Santa Força: conexão não carregou", lastError);
     throw new Error(
-      "Não foi possível carregar a biblioteca do Supabase " +
-      `(arquivo local ${SDK_LOCAL_FILE} nem os CDNs fixados na versão ${SDK_VERSION}). ` +
-      "Verifique a conexão com a internet. " +
-      (lastError?.message || "")
+      "Não foi possível conectar à sua conta. " +
+      "Verifique a conexão com a internet e tente de novo."
     );
   }
 
   async function getClient() {
-    if (!configured()) throw new Error("Supabase não configurado. Confira supabase-config.js.");
+    if (!configured()) throw new Error("A conexão com a conta não está configurada. Reabra o aplicativo.");
     if (!clientPromise) {
       clientPromise = (async () => {
         const sdk = await loadSupabaseSdk();
         const cfg = config();
+        // Timeout em toda chamada HTTP do SDK (auth/rest/storage): sem
+        // isso uma rede pendurada prende login/restauração para sempre.
+        // Upload/download de arquivo ganha teto maior.
+        const timedFetch = (input, init = {}) => {
+          const url = String(typeof input === "string" ? input : input?.url || "");
+          const ms = url.includes("/storage/v1/") ? 120000 : 25000;
+          if (typeof AbortController === "undefined" || init.signal) return fetch(input, init);
+          const controller = new AbortController();
+          const timer = setTimeout(() => { try { controller.abort(); } catch { /* idem */ } }, ms);
+          return fetch(input, { ...init, signal: controller.signal })
+            .finally(() => clearTimeout(timer));
+        };
         const client = sdk.createClient(
           String(cfg.projectUrl).trim().replace(/\/+$/, ""),
           cfg.publishableKey.trim(),
-          { auth: { autoRefreshToken: true, persistSession: true, detectSessionInUrl: true } }
+          { auth: { autoRefreshToken: true, persistSession: true, detectSessionInUrl: true },
+            global: { fetch: timedFetch } }
         );
+        attachDeepLinkListener(client);
         attachAuthListener(client);
         return client;
       })().catch(error => {
@@ -709,9 +755,50 @@
     return signInPromise;
   }
 
+  /* Links de confirmação/recuperação no aplicativo: para o e-mail abrir
+   * o APK (e não o site) são necessários, fora deste arquivo, o
+   * intent-filter Android para o esquema abaixo, o plugin
+   * @capacitor/app e a URL na lista de Redirect URLs do Supabase.
+   * Com isso pronto, basta preencher authRedirectUrl no
+   * supabase-config.js com "br.com.santaforca.app://auth" — este
+   * cliente já aceita o esquema e processa o link ao abrir. Sem essa
+   * configuração, o link continua abrindo o site (comportamento atual,
+   * declarado no relatório; nada é fingido aqui). */
+  let deepLinkAttached = false;
+  function attachDeepLinkListener(client) {
+    if (deepLinkAttached) return;
+    const app = window.Capacitor?.Plugins?.App;
+    if (!app || typeof app.addListener !== "function") return;
+    deepLinkAttached = true;
+    app.addListener("appUrlOpen", async ({ url } = {}) => {
+      try {
+        const parsed = new URL(String(url || ""));
+        const hash = new URLSearchParams(parsed.hash.replace(/^#/, ""));
+        const type = parsed.searchParams.get("type") || hash.get("type");
+        if (type === "recovery") enterPasswordRecovery(true);
+        const code = parsed.searchParams.get("code");
+        if (code && typeof client.auth.exchangeCodeForSession === "function") {
+          await client.auth.exchangeCodeForSession(code);
+        } else if (hash.get("access_token") && hash.get("refresh_token")) {
+          await client.auth.setSession({
+            access_token: hash.get("access_token"),
+            refresh_token: hash.get("refresh_token")
+          });
+        }
+        if (type !== "recovery") restoreSession();
+      } catch (error) {
+        console.warn("Link de acesso não processado:", error?.message || error);
+      }
+    });
+  }
+
   // Cadastro público, quando habilitado no Supabase, sempre recebe role=student pelo trigger.
   function authRedirectUrl() {
     const configuredUrl = typeof config().authRedirectUrl === "string" ? config().authRedirectUrl.trim() : "";
+    // Esquema do aplicativo (deep link) configurado explicitamente.
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(configuredUrl) && !/^https?:\/\//i.test(configuredUrl)) {
+      return configuredUrl;
+    }
     const current = configuredUrl || window.location.href.split("#")[0];
     try {
       const url = new URL(current);
@@ -740,7 +827,7 @@
     if (error) {
       const message = String(error.message || "");
       if (/rate limit|too many requests/i.test(message)) {
-        throw new Error("O Supabase limitou temporariamente os envios de e-mail. Aguarde o período de bloqueio ou ajuste o provedor SMTP/limites no painel Supabase; o aplicativo não pode contornar esse limite.");
+        throw new Error("Os envios de e-mail foram limitados temporariamente. Aguarde um pouco e tente de novo.");
       }
       throw new Error(error.message || "Não foi possível criar a conta.");
     }
@@ -753,7 +840,7 @@
       clearAccount();
     }
     return { userId: data.user?.id || null, needsEmailConfirmation: !data.session,
-      message: "Cadastro recebido. O banco cria automaticamente o perfil e a ficha esportiva do atleta, vinculando os dois registros. O acesso fica disponível após a confirmação do e-mail, se ela estiver habilitada no Supabase." };
+      message: "Cadastro recebido. Seu perfil e sua ficha esportiva de atleta são criados automaticamente. O acesso fica disponível após a confirmação do e-mail, se ela for pedida." };
   }
 
   async function resetPassword(email) {
@@ -885,7 +972,7 @@
     if (failure) {
       // Gate de recuperação preservado: se a sessão do link sobreviveu,
       // ela continua sem poder ser restaurada como login comum.
-      throw new Error("Falha ao encerrar a sessão no Supabase neste aparelho. Neste aparelho você já saiu: para voltar, entre novamente com e-mail e senha.");
+      throw new Error("Não foi possível encerrar a sessão por completo. Neste aparelho você já saiu: para voltar, entre novamente com e-mail e senha.");
     }
     // SignOut confirmado: sessão morta de verdade, marca desnecessária.
     clearSignedOutMark();
@@ -981,7 +1068,22 @@
             return null;
           }
           if (suppressedUserId && data.session.user.id === suppressedUserId) return null;
-          const profile = await profileFor(client, data.session.user);
+          let profile;
+          try {
+            profile = await profileFor(client, data.session.user);
+          } catch (profileError) {
+            // Offline com sessão local ainda válida (expires_at no
+            // futuro): entra pelo último perfil confirmado DESTE uid
+            // e revalida quando a conexão voltar. Erro permanente
+            // (sem perfil/papel inválido) não usa cache.
+            const expiresAt = Number(data.session.expires_at || 0) * 1000;
+            const cached = !profileError?.sfPermanent && expiresAt > Date.now()
+              ? cachedAccount(data.session.user.id) : null;
+            if (!cached) throw profileError;
+            if (generation !== authGeneration || attempt !== publishAttempt) return currentAccount;
+            if (recoveryMode) return null;
+            return publishAccount(cached);
+          }
           if (generation !== authGeneration || attempt !== publishAttempt) return currentAccount;
           if (recoveryMode) return null;
           return publishAccount(accountFrom(data.session.user, profile));
@@ -1001,6 +1103,7 @@
           }
           if (tryNumber === 3 || currentAccount) {
             console.warn("Sessão Santa Força não restaurada:", err?.message || err);
+            if (!currentAccount) dispatchAuthOffline();
             return currentAccount;
           }
           await delay(1200 * tryNumber);
@@ -1033,5 +1136,38 @@
   // em outra aba; e, se a restauração falhou offline, a volta da conexão
   // tenta de novo para o Realtime dos avisos ligar sem login manual.
   window.addEventListener("pageshow", event => { if (event.persisted) restoreSession(); });
-  window.addEventListener("online", () => { if (!currentAccount) restoreSession(); });
+  window.addEventListener("online", () => { if (!currentAccount) restoreSession(); else revalidateAccount(); });
+
+  /* Revalidação de papel com o app aberto: rebaixamento/promocão feita
+   * por outro ADM (ou perfil alterado) não espera o token renovar.
+   * Assinatura diferente republica a conta (sf:authenticated) e as
+   * camadas recarregam/limpam o que era da permissão anterior. */
+  let revalidating = false;
+  async function revalidateAccount() {
+    if (!currentAccount || recoveryMode || revalidating || authFlowInFlight > 0) return;
+    if (typeof document !== "undefined" && document.hidden) return;
+    revalidating = true;
+    const uid = currentAccount.id;
+    const generation = authGeneration;
+    try {
+      const client = await getClient();
+      const { data, error } = await client.auth.getSession();
+      if (error || !data?.session?.user || data.session.user.id !== uid) return;
+      const profile = await profileFor(client, data.session.user);
+      if (generation !== authGeneration || currentAccount?.id !== uid || recoveryMode) return;
+      publishAccount(accountFrom(data.session.user, profile));
+    } catch (error) {
+      if (error?.sfPermanent && generation === authGeneration && currentAccount?.id === uid) {
+        try { const client = await getClient(); await client.auth.signOut({ scope: "local" }); } catch { /* limpa abaixo */ }
+        if (generation === authGeneration) clearAccount();
+      }
+      // Rede fora: mantém a conta atual e tenta de novo no próximo ciclo.
+    } finally { revalidating = false; }
+  }
+  const revalidateTimer = setInterval(revalidateAccount, 60000);
+  revalidateTimer?.unref?.();
+  if (typeof document !== "undefined" && document.addEventListener) {
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) revalidateAccount(); });
+  }
+  window.addEventListener("focus", revalidateAccount);
 })();

@@ -11,7 +11,7 @@
 // 3) Supabase/Realtime NUNCA passa pelo cache: qualquer chamada cross-origin,
 //    qualquer método != GET e qualquer rota da API do Supabase vai direto
 //    para a rede, sem respondWith e sem gravar nada.
-const CACHE_NAME = "santa-forca-shell-v325";
+const CACHE_NAME = "santa-forca-shell-v326";
 
 // Somente o shell realmente usado pelo site: index/demo (demonstração é só
 // do site; no app nativo o register-sw.js nem registra este SW), manifest,
@@ -103,13 +103,19 @@ self.addEventListener("fetch", event => {
     try {
       // Network-first de verdade: no-store ignora o cache HTTP do
       // navegador, então JS/CSS/tema/logo/HTML vêm sempre do servidor.
-      const fresh = await fetch(new Request(request, { cache: "no-store" }));
+      const fresh = await Promise.race([
+        fetch(new Request(request, { cache: "no-store" })),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("tempo esgotado")), 8000)),
+      ]);
       if (fresh.ok && fresh.status === 200 && fresh.type === "basic") {
         const cache = await caches.open(CACHE_NAME);
         // Só a raiz/index grava em ./index.html; demo.html e demais
         // navegações gravam na própria URL (não viram o app offline).
         const isAppRoot = isNavigation && /(\/|\/index\.html)$/.test(url.pathname);
         await cache.put(isAppRoot ? "./index.html" : request, fresh.clone());
+        // Teto do cache: mantém no máximo 80 entradas (precache + recentes).
+        const keys = await cache.keys();
+        if (keys.length > 80) await Promise.all(keys.slice(0, keys.length - 80).map(k => cache.delete(k)));
       }
       return fresh;
     } catch {
