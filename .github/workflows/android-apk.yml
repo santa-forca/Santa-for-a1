@@ -65,6 +65,12 @@ env:
     sf-chat.js
     sf-controls.js
     sf-avisos-ui.js
+    sf-novidades.js
+    sf-carteirinha.js
+    sf-presenca-qr.js
+    sf-aniversariantes.js
+    sf-patrocinadores.js
+    sf-desafios.js
     sf-demo.js
     sw.js
     santa-forca-simbolo.png
@@ -207,6 +213,12 @@ jobs:
           done
           node teste-modulos-nuvem.js
           node teste-demo-site.js
+          node teste-novidades.js
+          node teste-carteirinha.js
+          node teste-presenca-qr.js
+          node teste-aniversariantes.js
+          node teste-patrocinadores.js
+          node teste-desafios.js
 
       - name: Configurar Java
         uses: actions/setup-java@v4.7.1
@@ -382,7 +394,15 @@ jobs:
               if not m: sys.exit("::error::MainActivity não encontrada no AndroidManifest gerado; deep link não aplicado.")
               fonte=fonte[:m.end()]+"\n"+filtro+fonte[m.end():]
               open(caminho,"w",encoding="utf-8").write(fonte)
-          print("deep link br.com.santaforca.app://auth presente no AndroidManifest")
+          # Câmera para ler o QR da carteirinha (presença): sem a permissão
+          # declarada o WebView nega getUserMedia em silêncio. Sem áudio.
+          if "android.permission.CAMERA" not in fonte:
+              fonte=fonte.replace("</manifest>",
+                '    <uses-permission android:name="android.permission.CAMERA" />\n'
+                '    <uses-feature android:name="android.hardware.camera" android:required="false" />\n'
+                '</manifest>')
+              open(caminho,"w",encoding="utf-8").write(fonte)
+          print("deep link e permissão de câmera presentes no AndroidManifest")
           PYEOF
 
       # Ícone/splash gerados da logo oficial, com fundo no preto da logo
