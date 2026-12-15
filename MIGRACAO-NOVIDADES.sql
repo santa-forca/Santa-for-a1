@@ -511,7 +511,7 @@ create table if not exists public.sf_challenges (
   active boolean not null default true,
   created_by uuid references auth.users(id),
   created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
 );
 create index if not exists sf_challenges_ativos_idx
   on public.sf_challenges (active, ends_at, title);
