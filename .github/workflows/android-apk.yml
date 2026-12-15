@@ -1,7 +1,11 @@
 name: Gerar APK Android
 
 # Geração manual: GitHub > Actions > "Gerar APK Android" > Run workflow.
-# Ao terminar, o APK fica em Artifacts, no final da página da execução.
+# Ao terminar, baixe o artefato em Artifacts, no final da página da execução.
+# Limitação do GitHub Actions: artefato é sempre entregue como ZIP (não há
+# como entregar o .apk solto por artefato sem criar uma Release, o que
+# exigiria permissão de escrita). A entrega final é o Santa-Forca.apk que
+# está DENTRO desse ZIP — o ZIP é só a embalagem do Actions.
 on:
   workflow_dispatch:
 
@@ -21,8 +25,38 @@ env:
   # o cache antigo é invalidado automaticamente.
   CAPACITOR_VERSION: "7"
   CAPACITOR_ASSETS_VERSION: "3"
-  NODE_VERSION: "22"
+  NODE_VERSION: "22" # LTS
   JAVA_VERSION: "21"
+  # Allowlist EXPLÍCITA do www (o que entra no APK), fonte única usada nas
+  # conferências e na cópia abaixo: index/demo, manifest, o CSS do tema, os
+  # JS carregados pelo index.html, o sw.js (o register-sw.js registra
+  # "./sw.js", então ele precisa estar no www) e as logos símbolo/completa.
+  # Fora de propósito (arquivo morto ou só da raiz): teste-*.js,
+  # theme-customizer.js, app.js, cordova*.js, styles.css, ui-v2.css,
+  # *-crest.png, brand.svg, hero-banner.svg, *.md, *.sql e
+  # santa-forca-app-icon.png (ícone Android é gerado FORA do www, a partir
+  # da raiz). JS/CSS/logo novo só entra no APK se for adicionado aqui.
+  WWW_ALLOWLIST: |
+    index.html
+    demo.html
+    manifest.webmanifest
+    sf-theme-azul.css
+    supabase-config.js
+    auth-supabase.js
+    sf-data-supabase.js
+    sf-cloud-app.js
+    sf-v224-repair.js
+    enhancements.js
+    ui-v2.js
+    register-sw.js
+    modules-v21.js
+    sf-chat.js
+    sf-controls.js
+    sf-avisos-ui.js
+    sf-demo.js
+    sw.js
+    santa-forca-simbolo.png
+    santa-forca-logo.png
 
 jobs:
   build:
@@ -35,24 +69,13 @@ jobs:
       # Falha cedo (antes de instalar qualquer coisa) se algum arquivo novo
       # não estiver no repositório. Sem isto, o APK era gerado "com sucesso"
       # mas com a versão velha do app dentro.
-      - name: Conferir arquivos novos obrigatórios
+      - name: Conferir arquivos obrigatórios (allowlist do www)
         run: |
           set -euo pipefail
-          obrigatorios=(
-            index.html
-            manifest.webmanifest
-            sw.js
-            sf-controls.js
-            sf-chat.js
-            sf-theme-azul.css
-            sf-avisos-ui.js
-            santa-forca-app-icon.png
-            santa-forca-simbolo.png
-            santa-forca-dunk-crest.png
-            santa-forca-paraiba-crest.png
-            brand.svg
-            hero-banner.svg
-          )
+          mapfile -t allowlist < <(printf '%s\n' "$WWW_ALLOWLIST" | sed '/^[[:space:]]*$/d')
+          # santa-forca-app-icon.png é obrigatório só na RAIZ: dele saem os
+          # ícones Android (fora do www); ele NÃO entra no www/APK.
+          obrigatorios=("${allowlist[@]}" santa-forca-app-icon.png)
           faltando=0
           for arquivo in "${obrigatorios[@]}"; do
             if [ ! -s "$arquivo" ]; then
@@ -65,22 +88,32 @@ jobs:
             exit 1
           fi
 
-          # Não basta o arquivo existir: ele precisa ser carregado pelo app
-          # (referenciado no index.html ou em outro JS), senão entra no APK
-          # mas nunca é usado.
-          for arquivo in sf-controls.js sf-theme-azul.css sf-avisos-ui.js sf-chat.js; do
-            if ! grep -R -q --include='index.html' --include='*.js' \
-                 --exclude="$arquivo" -F "$arquivo" .; then
-              echo "::error::$arquivo existe, mas nenhum index.html/JS o referencia. Inclua o <script>/<link> dele no app antes de gerar o APK."
+          # Não basta o arquivo existir: todo JS/CSS da allowlist precisa ser
+          # carregado pelo index.html, senão entra no APK mas nunca é usado.
+          # Exceção: sw.js, que quem registra é o register-sw.js.
+          for arquivo in "${allowlist[@]}"; do
+            case "$arquivo" in
+              *.js|*.css) ;;
+              *) continue ;;
+            esac
+            if [ "$arquivo" = "sw.js" ]; then
+              grep -qF '"./sw.js"' register-sw.js || {
+                echo "::error::register-sw.js não registra ./sw.js."
+                exit 1
+              }
+            elif ! grep -qF "$arquivo" index.html; then
+              echo "::error::$arquivo está na allowlist, mas o index.html não o carrega. Inclua o <script>/<link> dele no app (ou tire da allowlist) antes de gerar o APK."
               exit 1
             fi
           done
-          echo "Todos os arquivos novos estão presentes e referenciados."
+          echo "Todos os arquivos da allowlist estão presentes e referenciados."
 
       # A versão do app vem do manifest.webmanifest (fonte única, a mesma que
-      # o usuário vê no app). O versionCode do Android cresce a cada execução
-      # (1000 + nº da execução), então o APK novo sempre instala por cima do
-      # antigo, sem precisar desinstalar.
+      # o usuário vê no app) e continua no versionName. O versionCode do
+      # Android cresce a cada execução (1000 + nº da execução), então o APK
+      # novo sempre instala por cima do antigo, sem precisar desinstalar.
+      # O NOME do arquivo é fixo — Santa-Forca.apk, sem versão/build — para
+      # a entrega ser sempre o mesmo arquivo.
       - name: Definir versão do APK
         id: versao
         run: |
@@ -96,7 +129,7 @@ jobs:
             echo "app_version=$app_version"
             echo "version_code=$version_code"
             echo "version_name=$version_name"
-            echo "apk_name=Santa-Forca-v${app_version}-build${GITHUB_RUN_NUMBER}.apk"
+            echo "apk_name=Santa-Forca.apk"
           } >> "$GITHUB_OUTPUT"
           echo "APK: versão $version_name (versionCode $version_code)"
 
@@ -104,6 +137,18 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
+
+      # CI antes do build: sintaxe de TODOS os JS da raiz + testes dos
+      # módulos da nuvem. JS quebrado ou teste vermelho falha aqui, sem
+      # gastar tempo compilando um APK que já nasceria errado.
+      - name: Testar JavaScript (sintaxe + módulos da nuvem)
+        run: |
+          set -euo pipefail
+          for arquivo in ./*.js; do
+            echo "node --check $arquivo"
+            node --check "$arquivo"
+          done
+          node teste-modulos-nuvem.js
 
       - name: Configurar Java
         uses: actions/setup-java@v4
@@ -164,39 +209,53 @@ jobs:
 
           npx cap --version
 
-      # Copia SOMENTE os arquivos web do app (HTML/CSS/JS/imagens/manifest).
-      # Documentos .md, migrações .sql e afins ficam fora do APK: não servem
-      # no celular e só inchavam o arquivo. Qualquer JS/CSS/logo novo na raiz
-      # (ex.: sf-controls.js, sf-theme-azul.css, sf-avisos-ui.js e as logos
-      # santa-forca-*.png) entra automaticamente por esta lista de extensões.
+      # Copia SOMENTE a allowlist explícita (WWW_ALLOWLIST, no topo): nada
+      # entra no APK "por extensão". Arquivo morto (teste-*, theme-customizer,
+      # app.js, cordova*, styles.css, ui-v2.css, *-crest.png, brand/hero SVG),
+      # documento .md, migração .sql e o app-icon ficam fora — não servem no
+      # celular e só inchavam o APK. Arquivo novo só entra se for adicionado
+      # à allowlist.
       - name: Preparar arquivos do aplicativo (www)
         run: |
           set -euo pipefail
+          mapfile -t allowlist < <(printf '%s\n' "$WWW_ALLOWLIST" | sed '/^[[:space:]]*$/d')
           mkdir -p www
-          find . -maxdepth 1 -type f \( \
-              -iname '*.html' -o -iname '*.css' -o -iname '*.js' \
-              -o -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' \
-              -o -iname '*.webp' -o -iname '*.svg' -o -iname '*.ico' \
-              -o -iname '*.webmanifest' -o -iname '*.json' \
-            \) \
-            ! -name 'package.json' \
-            ! -name 'package-lock.json' \
-            ! -name 'capacitor.config.json' \
-            -exec cp -v {} www/ \;
+          for arquivo in "${allowlist[@]}"; do
+            cp -v "$arquivo" "www/$arquivo"
+          done
 
-          # Confirma que os arquivos novos realmente entraram no www.
-          for arquivo in sf-controls.js sf-theme-azul.css sf-avisos-ui.js sf-chat.js \
-                         santa-forca-app-icon.png santa-forca-simbolo.png \
-                         santa-forca-dunk-crest.png santa-forca-paraiba-crest.png \
-                         brand.svg hero-banner.svg index.html; do
+          # Confirma que TODA a allowlist realmente entrou no www.
+          for arquivo in "${allowlist[@]}"; do
             test -s "www/$arquivo" || {
               echo "::error::$arquivo não entrou em www/ — o APK sairia sem ele."
               exit 1
             }
           done
+
+          # Conferência negativa: nenhum arquivo morto no www, e o www tem
+          # EXATAMENTE a allowlist (nem a mais, nem a menos).
+          mortos=(
+            'teste-*' 'theme-customizer.js' 'app.js' 'cordova.js'
+            'cordova_plugins.js' 'styles.css' 'ui-v2.css' '*-crest.png'
+            'brand.svg' 'hero-banner.svg' '*.md' '*.sql'
+            'santa-forca-app-icon.png'
+          )
+          for padrao in "${mortos[@]}"; do
+            # shellcheck disable=SC2086
+            if compgen -G "www/$padrao" > /dev/null; then
+              echo "::error::Arquivo morto entrou em www/: www/$padrao"
+              exit 1
+            fi
+          done
+          if ! diff <(printf '%s\n' "${allowlist[@]}" | sort) <(ls -1 www | sort); then
+            echo "::error::www/ difere da allowlist (arquivo a mais ou a menos, ver diff acima)."
+            exit 1
+          fi
           echo "Arquivos que vão dentro do APK:"
           ls -1 www
 
+      # Ícone Android gerado FORA do www, a partir do app-icon da raiz
+      # (ele não entra no www/APK como arquivo solto).
       - name: Preparar logo oficial para o Android
         run: |
           set -euo pipefail
@@ -209,8 +268,8 @@ jobs:
           npx cap add android
           npx cap sync android
 
-      # Ícone/splash gerados da logo oficial, com o fundo azul do tema novo
-      # (mesma cor do theme_color do manifest), não mais o preto antigo.
+      # Ícone/splash gerados da logo oficial, com fundo PRETO (tema fixo
+      # preto, azul e branco do app).
       - name: Gerar ícones Android do Santa Força
         run: |
           set -euo pipefail
@@ -239,26 +298,45 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
-      # Prova final: abre o APK gerado e confere, um a um, que os arquivos
-      # novos estão dentro dele (assets/public/...). Se faltar algum, a
-      # execução falha em vez de entregar um APK velho disfarçado de novo.
+      # Prova final: abre o APK gerado e confere, um a um, que TODA a
+      # allowlist está dentro dele (assets/public/...) e que nenhum arquivo
+      # morto entrou. Se algo falhar, a execução falha em vez de entregar um
+      # APK velho/inchado disfarçado de novo.
       - name: Conferir conteúdo do APK e preparar artefato
         run: |
           set -euo pipefail
+          mapfile -t allowlist < <(printf '%s\n' "$WWW_ALLOWLIST" | sed '/^[[:space:]]*$/d')
           apk_origem="android/app/build/outputs/apk/debug/app-debug.apk"
           test -s "$apk_origem"
 
           conteudo="$(unzip -Z1 "$apk_origem")"
-          for arquivo in sf-controls.js sf-theme-azul.css sf-avisos-ui.js sf-chat.js \
-                         santa-forca-app-icon.png santa-forca-simbolo.png \
-                         santa-forca-dunk-crest.png santa-forca-paraiba-crest.png \
-                         brand.svg hero-banner.svg index.html; do
+          for arquivo in "${allowlist[@]}"; do
             if ! grep -qxF "assets/public/$arquivo" <<<"$conteudo"; then
               echo "::error::assets/public/$arquivo NÃO está dentro do APK gerado."
               exit 1
             fi
             echo "OK dentro do APK: assets/public/$arquivo"
           done
+
+          # Conferência negativa no APK. cordova*.js fica fora desta lista:
+          # o próprio Capacitor pode gerar esses stubs em assets/public no
+          # cap sync — os cordova* da raiz já são barrados na conferência do
+          # www. Os demais mortos não têm por que estar no APK.
+          mortos=(
+            'teste-*' 'theme-customizer.js' 'app.js' 'styles.css'
+            'ui-v2.css' '*-crest.png' 'brand.svg' 'hero-banner.svg'
+            '*.md' '*.sql' 'santa-forca-app-icon.png'
+          )
+          for padrao in "${mortos[@]}"; do
+            # Converte o glob em regex ancorada em assets/public/<arquivo>.
+            regex="^assets/public/$(printf '%s' "$padrao" | sed 's/\./\\./g; s/\*/.*/g')$"
+            if grep -qE "$regex" <<<"$conteudo"; then
+              echo "::error::Arquivo morto dentro do APK: assets/public/$padrao"
+              grep -E "$regex" <<<"$conteudo"
+              exit 1
+            fi
+          done
+          echo "Nenhum arquivo morto dentro do APK."
 
           mkdir -p artefato
           cp "$apk_origem" "artefato/${{ steps.versao.outputs.apk_name }}"
@@ -268,16 +346,17 @@ jobs:
           {
             echo "## APK Santa Força gerado ✅"
             echo ""
-            echo "- **Arquivo:** \`${{ steps.versao.outputs.apk_name }}\`"
+            echo "- **Arquivo final:** \`Santa-Forca.apk\` (nome fixo, sem versão no nome)"
             echo "- **Versão:** ${{ steps.versao.outputs.version_name }} (versionCode ${{ steps.versao.outputs.version_code }})"
-            echo "- **Como baixar:** role até **Artifacts** no final desta página e toque em **Santa-Forca-APK-v${{ steps.versao.outputs.app_version }}-build${{ github.run_number }}** para baixar o ZIP; dentro dele está o \`.apk\` para instalar no celular."
+            echo "- **Como baixar:** role até **Artifacts** no final desta página e baixe o artefato **Santa-Forca-APK**. O GitHub Actions entrega artefato sempre como ZIP — é só a embalagem: dentro dele está o \`Santa-Forca.apk\`, que é o arquivo final para instalar no celular (junto vai o \`Santa-Forca.apk.sha256\`, conferência de integridade)."
             echo "- O artefato fica disponível por 30 dias."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Disponibilizar APK
         uses: actions/upload-artifact@v4
         with:
-          name: Santa-Forca-APK-v${{ steps.versao.outputs.app_version }}-build${{ github.run_number }}
+          # Nome fixo, sem versão/build (a versão fica no versionName).
+          name: Santa-Forca-APK
           path: |
             artefato/${{ steps.versao.outputs.apk_name }}
             artefato/${{ steps.versao.outputs.apk_name }}.sha256
