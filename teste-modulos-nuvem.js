@@ -62,21 +62,26 @@ const tables={
   team_media:[],team_documents:[],game_score_events:[],exercise_library:[{id:'77777777-7777-4777-8777-777777777777',name:'Bandeja dos dois lados'}],
   games:[{id:G1,opponent:'Rival FC',game_date:'2026-12-14',game_time:'19:00',place:'Quadra',home_score:null,away_score:null,competition_id:null,status:'Agendada',current_period:'',live_base_home:null,live_base_away:null}],
 };
-let failPlans=false; const removedFiles=[];
+let failPlans=false,failExerciseInsert=false; const failTables=new Set(); const removedFiles=[]; let signedCalls=0,uploadCalls=0;
 global.SF_DATA={
   _net(){if(!online)throw new Error('TypeError: Failed to fetch')},
   async list(table,opts={}){let rows=(tables[table]||[]).slice();
     for(const[k,v]of Object.entries(opts.filters||{}))rows=rows.filter(r=>r[k]===v);
+    if(opts.order){const c=opts.order.column,dir=opts.order.ascending===false?-1:1;
+      rows.sort((a,b)=>String(a[c]??'').localeCompare(String(b[c]??''))*dir)}
+    const offset=opts.offset||0;
+    if(opts.limit!=null)rows=rows.slice(offset,offset+opts.limit);
+    else if(offset)rows=rows.slice(offset);
     return rows.map(r=>({...r}))},
-  async upsert(table,row){this._net();if(table==='training_plans'&&failPlans){const e=new Error('permission denied');e.code='42501';throw e}
+  async upsert(table,row){this._net();if(failTables.has(table)){const e=new Error('recusado '+table);e.code='42501';throw e}if(table==='training_plans'&&failPlans){const e=new Error('permission denied');e.code='42501';throw e}
     const i=tables[table].findIndex(r=>r.id===row.id);if(i>=0)tables[table][i]={...row};else tables[table].push({...row});return[row]},
-  async insert(table,row){this._net();tables[table].push({...row});return[row]},
+  async insert(table,row){this._net();if(table==='exercise_library'&&failExerciseInsert){const e=new Error('insert recusado');e.code='42501';throw e}tables[table].push({...row});return[row]},
   async update(table,id,changes){this._net();const r=tables[table].find(x=>x.id===id);if(!r){const e=new Error('no rows');e.code='SF_NO_ROWS';throw e}Object.assign(r,changes);return{...r}},
   async remove(table,id){this._net();const i=tables[table].findIndex(r=>r.id===id);if(i<0){const e=new Error('no rows');e.code='SF_NO_ROWS';throw e}tables[table].splice(i,1);return true},
   async removeWhere(table,filters){this._net();tables[table]=tables[table].filter(r=>!Object.entries(filters).every(([k,v])=>r[k]===v));return true},
   async subscribe(){return()=>{}},
-  async uploadPrivate(file,folder){return{path:`${folder}/fake-${file.name}`,fileName:file.name,mimeType:file.type,fileSize:file.size}},
-  async createSignedUrl(path){return'https://signed.example/'+path},
+  async uploadPrivate(file,folder){uploadCalls++;return{path:`${folder}/fake-${file.name}`,fileName:file.name,mimeType:file.type,fileSize:file.size}},
+  async createSignedUrl(path){signedCalls++;return'https://signed.example/'+path+'?n='+signedCalls},
   async removePrivate(path){removedFiles.push(path);return true},
 };
 global.SF_AUTH_USER={id:U1,role:'admin',email:'adm@sf.example'};
@@ -87,7 +92,7 @@ global.SF_APP_DATA={athletes:[{id:A1,name:'Atleta Um'}],trainings:[{id:'t1',name
 store.set('sf-competitions',JSON.stringify([{id:'legado1',title:'Copa antiga',season:'2025',format:'Amistosos',status:'Encerrada',teams:[]}]));
 store.set('sf-player-stats',JSON.stringify([{id:'legado2',athleteId:A1,date:'2025-01-10',pts:10,ast:1,reb:2,stl:0,blk:0,fouls:0,fgm:4,fga:8,tpm:1,tpa:3}]));
 
-eval(fs.readFileSync(process.env.HOME+'/workspace/santa-fossa/modules-v21.js','utf8'));
+eval(fs.readFileSync(__dirname+'/modules-v21.js','utf8'));
 
 const content=id=>registry.get('sf-'+id+'-content').innerHTML;
 async function fireWin(type){for(const l of winListeners[type]||[])await l.fn(new Event(type));await sleep(30)}
@@ -121,7 +126,7 @@ async function clickAction(action,dataset={}){const b={dataset:{sfAction:action,
 
   // 3 offline -> fila pendente, depois sincroniza
   online=false;
-  await submit('reminder',{title:'Offline teste',kind:'Outro',date:'2026-12-20',time:'10:00',related:'',athleteId:'',body:''});
+  await submit('reminder',{title:'Offline teste',kind:'Outro',date:new Date(Date.now()+12*3600*1000).toISOString().slice(0,10),time:'10:00',related:'',athleteId:'',body:''});
   assert.strictEqual(tables.sf_reminders.length,2,'offline NÃO gravou na nuvem');
   assert.strictEqual(window.SF_MODULES_CLOUD.pending(),1,'pendente na fila');
   assert(toasts.some(t=>t.includes('pendente de sincronização')),'toast pendente');
@@ -159,7 +164,7 @@ async function clickAction(action,dataset={}){const b={dataset:{sfAction:action,
   await sleep(30);
   assert.strictEqual(tables.games[0].status,'Encerrada','finalizado na nuvem');
   assert.strictEqual(tables.games[0].home_score,5);assert.strictEqual(tables.games[0].away_score,2);
-  assert.strictEqual(store.get('sf-live-match'),undefined,'live local limpo');
+  assert.strictEqual(store.get('sf-live-match:'+U1),undefined,'live local limpo (chave por conta)');
   console.log('5 competição+placar OK');
 
   // 6 galeria vídeo + documento upload + exclusão com arquivo
@@ -186,6 +191,59 @@ async function clickAction(action,dataset={}){const b={dataset:{sfAction:action,
   assert(tables.team_media.some(m=>m.kind==='image'&&m.storage_path),'foto na nuvem com storage_path');
   assert(content('gallery').includes('signed.example/gallery/'),'foto com URL assinada');
   console.log('6b foto galeria OK');
+
+  // 6c estatísticas/avaliações: faltas, agilidade, observações, validações
+  window.sfModulesV21.render('performance');
+  assert(content('performance').includes('FALTAS'),'coluna de faltas no resumo');
+  assert(content('performance').includes('1 faltas'),'faltas no lançamento recente');
+  const statsBefore=tables.player_game_stats.length;
+  await submit('stats',{athleteId:A1,date:'2999-01-01',pts:'1',ast:'0',reb:'0',stl:'0',blk:'0',fouls:'0',fgm:'0',fga:'0',tpm:'0',tpa:'0',gameId:''});
+  assert.strictEqual(tables.player_game_stats.length,statsBefore,'estatística com data futura não salva');
+  await submit('assessment',{athleteId:A1,date:'2026-12-14',height:'180',weight:'75',wingspan:'',vertical:'',sprint:'',agility:'4.25',notes:'Boa evolução no deslocamento lateral.'});
+  assert.strictEqual(tables.physical_assessments.length,1,'avaliação gravada');
+  window.sfModulesV21.render('assessments');
+  assert(content('assessments').includes('Agilidade 4.25 s'),'agilidade exibida');
+  assert(content('assessments').includes('Boa evolução no deslocamento lateral.'),'observações exibidas');
+  await submit('assessment',{athleteId:A1,date:'2026-12-14',height:'',weight:'',wingspan:'',vertical:'',sprint:'',agility:'',notes:''});
+  assert.strictEqual(tables.physical_assessments.length,1,'avaliação vazia não salva');
+  assert(toasts.some(t=>t.includes('Avaliação vazia')),'aviso de avaliação vazia');
+  await submit('assessment',{athleteId:A1,date:'2999-01-01',height:'180',weight:'',wingspan:'',vertical:'',sprint:'',agility:'',notes:''});
+  assert.strictEqual(tables.physical_assessments.length,1,'avaliação futura não salva');
+  console.log('6c estatísticas/avaliações OK');
+
+  // 6d exercícios: HTTPS, tamanho e sem arquivo órfão
+  const exBefore=tables.exercise_library.length,upBefore=uploadCalls;
+  await submit('exercise',{name:'Teste HTTP',modality:'Basquete',category:'Drible',duration:'10 min',positions:'Todas',description:'desc',videoUrl:'http://exemplo.com/v.mp4',videoFile:{name:'v.mp4',size:1000,type:'video/mp4'}});
+  assert.strictEqual(tables.exercise_library.length,exBefore,'exercício http não salva');
+  assert.strictEqual(uploadCalls,upBefore,'http recusado antes do upload (sem órfão)');
+  await submit('exercise',{name:'Teste grande',modality:'Basquete',category:'Drible',duration:'10 min',positions:'Todas',description:'desc',videoUrl:'',videoFile:{name:'v.mp4',size:51*1024*1024,type:'video/mp4'}});
+  assert.strictEqual(uploadCalls,upBefore,'vídeo >50MB recusado antes do upload');
+  failExerciseInsert=true;
+  const removedBefore=removedFiles.length;
+  await submit('exercise',{name:'Teste órfão',modality:'Basquete',category:'Drible',duration:'10 min',positions:'Todas',description:'desc',videoUrl:'https://exemplo.com/v',videoFile:{name:'orfao.mp4',size:1000,type:'video/mp4'}});
+  failExerciseInsert=false;
+  assert.strictEqual(tables.exercise_library.length,exBefore,'insert falhou, exercício não salva');
+  assert(removedFiles.slice(removedBefore).includes('exercise-videos/fake-orfao.mp4'),'arquivo removido após insert falhar (sem órfão)');
+  await submit('exercise',{name:'Teste HTTPS',modality:'Basquete',category:'Drible',duration:'10 min',positions:'Todas',description:'desc',videoUrl:'https://exemplo.com/v',videoFile:{name:'',size:0,type:''}});
+  assert.strictEqual(tables.exercise_library.length,exBefore+1,'exercício https salva');
+  console.log('6d exercícios OK');
+
+  // 6e URL assinada renova (re-assina) sem recarregar o app
+  const signedBefore=signedCalls;
+  await window.SF_MODULES_CLOUD.refreshSigned(true);
+  assert(signedCalls>signedBefore,'refreshSigned re-assinou galeria/documentos');
+  window.sfModulesV21.render('gallery');
+  assert(content('gallery').includes('signed.example/gallery/'),'foto segue com URL assinada após renovar');
+  console.log('6e renovação de URL assinada OK');
+
+  // 6f paginação além de 500 registros
+  for(let i=0;i<501;i++)tables.team_media.push({id:'aaaaaaaa-aaaa-4aaa-8aaa-'+String(i).padStart(12,'0'),kind:'video',external_url:'https://youtu.be/x'+i,file_name:'Video '+i,caption:'Video '+i,storage_path:null,created_at:'2026-12-01T00:00:00Z'});
+  await window.SF_MODULES_CLOUD.reload(); await sleep(50);
+  window.sfModulesV21.render('gallery');
+  assert(content('gallery').includes('Video 0'),'registro além dos 500 mais recentes aparece (paginação)');
+  assert(content('gallery').includes('Video 500'),'registro mais recente aparece');
+  console.log('6f paginação OK');
+
   // 7 legado local -> nuvem (ação explícita)
   const before=tables.competitions.length+tables.player_game_stats.length;
   await clickAction('migrate-legacy');
@@ -206,6 +264,73 @@ async function clickAction(action,dataset={}){const b={dataset:{sfAction:action,
   window.sfModulesV21.render('sports-hub');
   assert(content('sports-hub').includes('Estatísticas individuais'),'hub do atleta com módulos');
   console.log('8 atleta leitura OK');
+
+
+  // 9 volta p/ ADM: flush não trava em recusa do servidor
+  global.SF_AUTH_USER={id:U1,role:'admin',email:'adm@sf.example'};
+  await fireWin('sf:signed-out'); await fireWin('sf:cloud-loaded'); await sleep(50);
+  assert(store.has('sf-cache-sf-reminders:'+U1),'cache com uid');
+  assert(!store.has('sf-cache-sf-reminders'),'cache global antigo removido');
+  online=false;
+  await submit('reminder',{title:'Fila A',kind:'Outro',date:new Date(Date.now()+12*3600*1000).toISOString().slice(0,10),time:'10:00',related:'',athleteId:'',body:''});
+  await submit('plan',{title:'Plano recusado',position:'Ala',goal:'Defesa',frequency:'3',sessions:'x',drills:[]});
+  await submit('competition',{title:'Copa Fila',season:'2026',format:'Amistosos',status:'Programada',teams:'Santa Força'});
+  assert.strictEqual(window.SF_MODULES_CLOUD.pending(),3,'3 na fila da conta');
+  online=true; failTables.add('training_plans');
+  await window.SF_MODULES_CLOUD.flush(); await sleep(20);
+  assert(tables.sf_reminders.some(r=>r.title==='Fila A'),'flush seguiu apos recusa (lembrete)');
+  assert(tables.competitions.some(c=>c.title==='Copa Fila'),'flush seguiu apos recusa (competicao)');
+  assert.strictEqual(window.SF_MODULES_CLOUD.pending(),0,'fila destravada');
+  assert.strictEqual(window.SF_MODULES_CLOUD.failed(),1,'recusada virou falha');
+  window.sfModulesV21.render('sports-hub');
+  assert(content('sports-hub').includes('recusada(s) pelo servidor'),'falha visivel');
+  assert(content('sports-hub').includes('discard-failed'),'falha descartavel');
+  const failedId=JSON.parse(store.get('sf-modules-failed-v1:'+U1))[0].qid;
+  failTables.delete('training_plans');
+  await clickAction('retry-failed',{id:failedId}); await sleep(50);
+  assert(tables.training_plans.some(x=>x.title==='Plano recusado'),'retry enviou');
+  assert.strictEqual(window.SF_MODULES_CLOUD.failed(),0,'falha limpa apos retry');
+  console.log('9 flush sem travar + falha visivel/retry OK');
+
+  // 10 teto 200: bloqueia sem descartar
+  const full=Array.from({length:200},(_,i)=>({op:'upsert',table:'competitions',row:{id:'q'+i},label:'x',qid:'q'+i,queuedAt:'2026-01-01'}));
+  store.set('sf-modules-pending-v1:'+U1,JSON.stringify(full));
+  online=false; const toastsBefore=toasts.length;
+  await submit('reminder',{title:'Nao cabe',kind:'Outro',date:new Date(Date.now()+12*3600*1000).toISOString().slice(0,10),time:'10:00',related:'',athleteId:'',body:''});
+  const qAfter=JSON.parse(store.get('sf-modules-pending-v1:'+U1));
+  assert.strictEqual(qAfter.length,200,'nada descartado nem adicionado');
+  assert.strictEqual(qAfter[0].qid,'q0','mais antiga preservada');
+  assert(toasts.slice(toastsBefore).some(t=>t.includes('Fila offline cheia')),'aviso claro de bloqueio');
+  assert(!tables.sf_reminders.some(r=>r.title==='Nao cabe'),'bloqueada nao salvou');
+  store.delete('sf-modules-pending-v1:'+U1); online=true;
+  console.log('10 teto 200 sem descarte OK');
+
+  // 11 fila/cache por conta + migracao da fila antiga com dono
+  store.set('sf-modules-pending-v1',JSON.stringify([{op:'upsert',table:'competitions',row:{id:'old1',title:'De outra conta',created_by:'outro-uid'},label:'competicao',queuedAt:'2026-01-01'}]));
+  global.SF_AUTH_USER={id:'99999999-9999-4999-8999-999999999999',role:'student',athleteId:A1,email:'atleta@sf.example'};
+  await fireWin('sf:signed-out'); await fireWin('sf:cloud-loaded'); await sleep(50);
+  assert.strictEqual(window.SF_MODULES_CLOUD.pending(),0,'atleta nao ve fila do ADM');
+  assert(store.has('sf-modules-pending-v1'),'fila antiga de outro dono preservada');
+  assert(store.has('sf-cache-sf-reminders:99999999-9999-4999-8999-999999999999'),'cache do atleta separado');
+  console.log('11 por conta OK');
+
+  // 12 legado: sem duplicar, sem reviver lembrete vencido
+  global.SF_AUTH_USER={id:U1,role:'admin',email:'adm@sf.example'};
+  await fireWin('sf:signed-out'); await fireWin('sf:cloud-loaded'); await sleep(50);
+  const today=new Date().toISOString().slice(0,10);
+  store.set('sf-reminders',JSON.stringify([
+    {id:'leg-vencido',title:'Vencido legado',kind:'Outro',date:'2020-01-01',time:'09:00',createdAt:new Date(Date.now()-48*3600*1000).toISOString()},
+    {id:'leg-vivo',title:'Vivo legado',kind:'Outro',date:today,time:'23:59',createdAt:new Date().toISOString()}]));
+  store.set('sf-competitions',JSON.stringify([{id:'leg-dup',title:'Copa dup',season:'2025',format:'Amistosos',status:'Encerrada',teams:[]},{id:'leg-dup',title:'Copa dup',season:'2025',format:'Amistosos',status:'Encerrada',teams:[]}]));
+  await clickAction('migrate-legacy'); await sleep(50);
+  assert(!tables.sf_reminders.some(r=>r.title==='Vencido legado'),'vencido nao revivido');
+  assert.strictEqual(tables.sf_reminders.filter(r=>r.title==='Vivo legado').length,1,'vivo migrou 1x');
+  assert.strictEqual(tables.competitions.filter(c=>c.title==='Copa dup').length,1,'duplicado local nao duplicou');
+  store.delete('sf-modules-legacy-migrated'); // perde o marcador: id deterministico protege
+  await clickAction('migrate-legacy'); await sleep(50);
+  assert.strictEqual(tables.sf_reminders.filter(r=>r.title==='Vivo legado').length,1,'sem marcador nao duplica lembrete');
+  assert.strictEqual(tables.competitions.filter(c=>c.title==='Copa dup').length,1,'sem marcador nao duplica competicao');
+  console.log('12 legado idempotente OK');
 
   console.log('\nTODOS OS TESTES PASSARAM');
 })().catch(e=>{console.error('FALHOU:',e);process.exit(1)});

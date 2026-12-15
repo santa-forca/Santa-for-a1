@@ -67,9 +67,11 @@
  // MÓDULOS NA NUVEM (Supabase) — estatísticas, avaliações, planos,
  // competições, lembretes, galeria, documentos e placar ao vivo.
  // Conta real (ADM/atleta): a fonte oficial é o Supabase (SF_DATA/RLS).
- // O localStorage guarda apenas CACHE de leitura (chaves sf-cache-*) e a
- // fila de gravações feitas sem internet (sf-modules-pending-v1), sempre
- // avisando na tela quando algo está só em cache ou pendente — nunca
+ // O localStorage guarda apenas CACHE de leitura (sf-cache-*:<uid>), a
+ // fila de gravações feitas sem internet (sf-modules-pending-v1:<uid>) e
+ // as gravações recusadas pelo servidor (sf-modules-failed-v1:<uid>),
+ // sempre POR CONTA e avisando na tela quando algo está só em cache,
+ // pendente ou recusado — nunca
  // fingimos que salvou. Sem conta (demonstração), os módulos seguem
  // locais nas chaves originais, rotulados como demonstração.
  // Migração do banco: MIGRACAO-MODULOS-NUVEM.sql.
@@ -84,13 +86,69 @@
   documents:{key:'sf-documents',table:'team_documents',page:'documents',label:'documentos',order:'created_at'}
  };
  const PAGE_MODULE={performance:'stats',assessments:'assessments','training-plans':'plans',competitions:'competitions',reminders:'reminders',gallery:'gallery',documents:'documents'};
- const cloudState={status:'idle',errors:{},data:{},signed:{},gameExtra:{},exerciseNames:{},live:null,subs:[],userKey:'',loading:null,errorNotified:false};
+ const cloudState={status:'idle',errors:{},data:{},signed:{},truncated:{},gameExtra:{},exerciseNames:{},live:null,subs:[],userKey:'',loading:null,errorNotified:false};
  const isCloudUser=()=>!!(window.SF_AUTH_USER&&!window.SF_AUTH_USER.demo);
  const isAdminUser=()=>window.SF_AUTH_USER?.role==='admin';
  const canWrite=()=>window.SF_AUTH_USER?.demo?false:(!isCloudUser()||isAdminUser());
  const isUuid=v=>/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(v||''));
  const newUuid=()=>{try{return crypto.randomUUID()}catch{return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,c=>{const r=Math.random()*16|0;return (c==='x'?r:(r&0x3|0x8)).toString(16)})}};
- const cacheKey=name=>'sf-cache-'+MODULES[name].key;
+ // Escopo por conta: cache, fila, falhas, lembretes vistos e placar
+ // local levam o uid na chave, para uma conta nunca ler/sincronizar os
+ // dados locais de outra no mesmo aparelho. Sem conta real (demo), o
+ // escopo é 'demo', separado de qualquer conta.
+ const accountScope=()=>{const u=window.SF_AUTH_USER;return u&&!u.demo&&(u.id||u.email)?encodeURIComponent(String(u.id||u.email)):'demo'};
+ const scopedKey=base=>`${base}:${accountScope()}`;
+ const cacheKey=name=>scopedKey('sf-cache-'+MODULES[name].key);
+ const pendingKey=()=>scopedKey('sf-modules-pending-v1');
+ const failedKey=()=>scopedKey('sf-modules-failed-v1');
+ const seenKey=()=>scopedKey('sf-reminders-seen');
+ const liveKey=()=>scopedKey('sf-live-match');
+ const PENDING_LIMIT=200;
+ const opIdentity=op=>op?.qid||`${op?.op||''}|${op?.table||''}|${op?.row?.id||op?.id||''}|${op?.queuedAt||''}`;
+ // Migração das chaves antigas sem uid (versões anteriores), uma vez por
+ // conta nesta sessão, sem duplicar e sem vazar para outra conta:
+ // - cache antigo sem dono é DESCARTADO (é só cache; a nuvem recarrega);
+ // - fila antiga: operação com dono conhecido (created_by/recorded_by/
+ //   uploaded_by/ownerUid) só migra para o próprio dono e fica guardada
+ //   até ele entrar; sem dono conhecido, migra para a conta atual;
+ // - lembretes vistos/placar antigos só são adotados se o escopo da
+ //   conta ainda estiver vazio; a chave global é apagada em seguida.
+ let legacyLocalMigratedFor='';
+ function migrateLegacyLocalKeys(){
+  if(!isCloudUser())return;
+  const scope=accountScope();
+  if(legacyLocalMigratedFor===scope)return;
+  legacyLocalMigratedFor=scope;
+  try{Object.values(MODULES).forEach(m=>localStorage.removeItem('sf-cache-'+m.key))}catch{/* sem storage */}
+  const legacyQueue=read('sf-modules-pending-v1',[]);
+  if(legacyQueue.length){
+   const uid=String(window.SF_AUTH_USER.id||'');
+   const mine=[],others=[];
+   legacyQueue.forEach(op=>{
+    const owner=String(op?.ownerUid||op?.row?.created_by||op?.row?.recorded_by||op?.row?.uploaded_by||'');
+    (owner&&uid&&owner!==uid?others:mine).push(op);
+   });
+   if(mine.length){
+    const current=read(pendingKey(),[]);
+    const known=new Set(current.map(opIdentity));
+    mine.forEach(op=>{const entry=op.qid?op:{...op,qid:uid()};if(!known.has(opIdentity(entry))){known.add(opIdentity(entry));current.push(entry)}});
+    // Sem descartar nada, mesmo se passar de 200: novas gravações ficam
+    // bloqueadas até a fila baixar. Se não couber no storage, a fila
+    // antiga fica intacta para tentar de novo depois.
+    if(write(pendingKey(),current)){
+     try{if(others.length)localStorage.setItem('sf-modules-pending-v1',JSON.stringify(others));else localStorage.removeItem('sf-modules-pending-v1')}catch{/* idem */}
+    }
+   }
+  }
+  [['sf-reminders-seen',seenKey()],['sf-live-match',liveKey()]].forEach(([oldKey,newKey])=>{
+   try{
+    const value=localStorage.getItem(oldKey);
+    if(value==null)return;
+    if(localStorage.getItem(newKey)==null)localStorage.setItem(newKey,value);
+    localStorage.removeItem(oldKey);
+   }catch{/* mantém a chave antiga */}
+  });
+ }
  // Regra do dono: lembrete dura 24 horas a partir do momento em que o ADM
  // manda (created_at) e depois some sozinho para todo mundo.
  const REMINDER_TTL_MS=24*60*60*1000;
@@ -98,9 +156,29 @@
   const sent=Date.parse(x?.createdAt||'');
   if(!isNaN(sent))return now-sent<REMINDER_TTL_MS;
   const when=Date.parse(`${x?.date||''}T${x?.time||'09:00'}:00`);
-  return isNaN(when)?false:now-when<REMINDER_TTL_MS;
+  return isNaN(when)?false:(when-now<=REMINDER_TTL_MS&&now-when<REMINDER_TTL_MS);
+ }
+ // Publica p/ central/sininho na hora (criar/excluir não espera 1 min).
+ function publishReminders(){
+  let list=moduleData('reminders');
+  if(window.SF_AUTH_USER?.demo&&Array.isArray(window.SF_REMINDERS)){
+   const demo=window.SF_REMINDERS.filter(r=>String(r.id).startsWith('demo-')&&reminderAlive(r)&&!list.some(x=>x.id===r.id));
+   list=[...demo,...list];
+  }
+  window.SF_REMINDERS=list;
+  window.dispatchEvent(new CustomEvent('sf:reminders-updated',{detail:{count:list.length}}));
+ }
+ // Regra do dono no formulário: some 24h após o ENVIO; agendar p/ depois
+ // disso faria sumir antes da hora marcada. Data passada também não.
+ function validateReminderWhen(v){
+  const when=new Date(`${v.date}T${v.time||'09:00'}:00`);
+  if(isNaN(when))return'Informe data e horário válidos do lembrete.';
+  if(v.date<dateNow())return'A data do lembrete já passou. Escolha hoje ou amanhã (dentro de 24 horas).';
+  if(when.getTime()-Date.now()>REMINDER_TTL_MS)return'Lembrete dura 24 horas a partir do envio e depois some. Agendar para mais de 24 horas faria ele sumir antes da hora marcada — escolha data/horário dentro das próximas 24 horas ou envie mais perto do dia.';
+  return'';
  }
  function moduleData(name){
+  migrateLegacyLocalKeys();
   const rows=!isCloudUser()?read(MODULES[name].key,[])
    :Array.isArray(cloudState.data[name])?cloudState.data[name]
    :read(cacheKey(name),[]);
@@ -111,10 +189,57 @@
   // Cache sem URLs assinadas nem binários: só metadados p/ leitura offline.
   write(cacheKey(name),rows.map(({signedUrl,data,...rest})=>rest));
  }
- const pendingQueue=()=>read('sf-modules-pending-v1',[]);
- const savePending=q=>{if(q.length>200)notify('Fila offline cheia (200 gravações). Conecte na internet para sincronizar antes de continuar.');return write('sf-modules-pending-v1',q.slice(-200))};
- const isNetworkError=e=>!navigator.onLine||(!e?.code&&/failed to fetch|network|load failed|fetch/i.test(String(e?.message||e||'')));
- function queuePending(op){const q=pendingQueue();q.push({...op,queuedAt:new Date().toISOString()});savePending(q)}
+ const pendingQueue=()=>{migrateLegacyLocalKeys();return read(pendingKey(),[])};
+ const failedQueue=()=>{migrateLegacyLocalKeys();return read(failedKey(),[])};
+ // NUNCA descartar operação para caber no limite: grava a fila inteira.
+ const savePending=q=>write(pendingKey(),q);
+ const saveFailed=q=>write(failedKey(),q);
+ // Erro com código veio do servidor (RLS/validação/tabela): não é rede.
+ const isNetworkError=e=>!e?.code&&(!navigator.onLine||/failed to fetch|network|load failed/i.test(String(e?.message||e||'')));
+ const queueFullError=()=>new Error(`Fila offline cheia (${PENDING_LIMIT} gravações pendentes). Nada foi salvo agora: conecte na internet para sincronizar as pendências antes de gravar de novo.`);
+ function ensureQueueCapacity(slots=1){if(pendingQueue().length+slots>PENDING_LIMIT)throw queueFullError()}
+ function queuePending(op){
+  const q=pendingQueue();
+  if(q.length>=PENDING_LIMIT)throw queueFullError();
+  const entry={...op,qid:op.qid||uid(),ownerUid:String(window.SF_AUTH_USER?.id||''),queuedAt:op.queuedAt||new Date().toISOString()};
+  if(!savePending([...q,entry]))throw new Error('Não foi possível guardar na fila offline (armazenamento local cheio). Nada foi salvo.');
+  return entry;
+ }
+ // Gravações recusadas pelo servidor: visíveis e descartáveis na tela
+ // (hub e nota de cada módulo), nunca fingidas como salvas/pendentes.
+ function failedNoteHtml(){
+  const failed=failedQueue();
+  if(!failed.length)return'';
+  const items=failed.map(op=>`<li style="margin:6px 0">${esc(op.label||op.table||'gravação')} — recusada pelo servidor: ${esc(op.error||'erro desconhecido')} <button type="button" class="sf-module-chip" data-sf-action="retry-failed" data-id="${esc(op.qid||opIdentity(op))}">Tentar de novo</button> <button type="button" class="sf-module-danger" data-sf-action="discard-failed" data-id="${esc(op.qid||opIdentity(op))}">Descartar</button></li>`).join('');
+  return`<div class="sf-module-note" role="alert">${failed.length} gravação(ões) recusada(s) pelo servidor — NÃO estão na nuvem e não travam as demais pendências:<ul style="margin:6px 0 0;padding-left:18px">${items}</ul></div>`;
+ }
+ // Gravações pendentes ligadas ao placar de um jogo: ponto (upsert em
+ // game_score_events), início (update em games com live_base_*) e espelho
+ // (update em games com status/placar/período). Um update em games só de
+ // competition_id NÃO é do placar e nunca é descartado aqui. Sem conferir
+ // essas ops, finalizar/cancelar gravava o estado final e a fila aplicava
+ // depois o espelho antigo com status 'Ao vivo', ressuscitando o jogo.
+ const LIVE_GAME_CHANGE_KEYS=['status','home_score','away_score','current_period','live_base_home','live_base_away'];
+ function livePendingKind(op,gameId){
+  if(op.table==='game_score_events'&&op.row?.game_id===gameId)return'event';
+  if(op.table==='games'&&op.op==='update'&&op.id===gameId&&op.changes&&LIVE_GAME_CHANGE_KEYS.some(k=>k in op.changes))
+   return('live_base_home' in op.changes||'live_base_away' in op.changes)?'start':'mirror';
+  return'';
+ }
+ const pendingLiveOps=gameId=>pendingQueue().map(op=>({op,kind:livePendingKind(op,gameId)})).filter(x=>x.kind);
+ function discardPendingLiveOps(gameId,kinds){
+  const q=pendingQueue();
+  const kept=q.filter(op=>{const k=livePendingKind(op,gameId);return!k||(kinds&&!kinds.includes(k))});
+  const removed=q.length-kept.length;
+  if(removed)savePending(kept);
+  return removed;
+ }
+ // Uma transição do placar por vez (iniciar/finalizar/cancelar): ponto
+ // tocado durante a transição é recusado com aviso, em vez de gravar
+ // depois do encerramento e reabrir o jogo pelo espelho.
+ let liveTransition=false;
+ let scoreChain=Promise.resolve();
+ let moduleFileUploading=false; // foto/documento: um envio por vez
  // Linha da nuvem -> formato que as telas já usam.
  const MAP_FROM_CLOUD={
   stats:r=>({id:r.id,athleteId:r.athlete_id,gameId:r.game_id||'',date:r.game_date,pts:r.points,ast:r.assists,reb:r.rebounds,stl:r.steals,blk:r.blocks,fouls:r.fouls,fgm:r.field_goals_made,fga:r.field_goals_attempted,tpm:r.threes_made,tpa:r.threes_attempted,createdAt:r.created_at,cloud:true}),
@@ -130,7 +255,7 @@
  function applyPending(name,rows){
   const table=MODULES[name].table;let out=rows.slice();
   pendingQueue().filter(op=>op.table===table).forEach(op=>{
-   if(op.op==='upsert'&&op.row&&!out.some(x=>x.id===op.row.id))out.push({...MAP_FROM_CLOUD[name](op.row),pending:true});
+   if(op.op==='upsert'&&op.row&&!out.some(x=>x.id===op.row.id)){const item={...MAP_FROM_CLOUD[name](op.row),pending:true};if(name==='reminders'&&!item.createdAt)item.createdAt=op.queuedAt||new Date().toISOString();out.push(item)}
    if(op.op==='remove')out=out.filter(x=>x.id!==op.id);
   });
   return out;
@@ -139,23 +264,36 @@
  async function flushPending(){
   if(flushPromise)return flushPromise;
   flushPromise=(async()=>{
-  if(!isCloudUser()||!window.SF_DATA||!navigator.onLine)return{done:0,left:pendingQueue().length};
-  let done=0;
+  if(!isCloudUser()||!window.SF_DATA||!navigator.onLine)return{done:0,left:pendingQueue().length,failed:failedQueue().length};
+  const scope=accountScope();
+  let done=0,failedNow=0;
   while(pendingQueue().length){
+   if(accountScope()!==scope)break; // trocou de conta: não sincroniza fila alheia
    const op=pendingQueue()[0];
    try{
     if(op.op==='upsert')await window.SF_DATA.upsert(op.table,op.row,'id');
     else if(op.op==='remove'){try{await window.SF_DATA.remove(op.table,op.id)}catch(e){if(e?.code!=='SF_NO_ROWS')throw e}}
     else if(op.op==='update')await window.SF_DATA.update(op.table,op.id,op.changes);
-    savePending(pendingQueue().slice(1));done++;
+    else if(op.op==='removeFile')await window.SF_DATA.removePrivate(op.path);
+    else{const e=new Error(`operação pendente desconhecida (${op.op||'sem tipo'})`);e.code='SF_UNKNOWN_OP';throw e}
+    savePending(pendingQueue().filter(x=>opIdentity(x)!==opIdentity(op)));done++;
    }catch(e){
-    if(isNetworkError(e))break;
-    notify(`Uma gravação pendente (${op.label||op.table}) foi recusada pelo Supabase e continua na fila: ${e.message||e}`);
-    break;
+    if(isNetworkError(e))break; // sem rede: fila fica intacta p/ depois
+    // Recusa do servidor NÃO trava a fila: sai para a lista de falhas
+    // (visível/descartável) e o flush segue com as demais operações.
+    const entry={...op,qid:op.qid||uid(),failedAt:new Date().toISOString(),error:String(e.message||e),errorCode:e.code||''};
+    const failed=[...failedQueue().filter(x=>opIdentity(x)!==opIdentity(entry)),entry];
+    if(!saveFailed(failed)){
+     notify(`Uma gravação pendente (${op.label||op.table}) foi recusada pelo servidor (${e.message||e}) e não coube na lista de falhas (armazenamento cheio); ela continua na fila. Libere espaço e sincronize de novo.`);
+     break;
+    }
+    savePending(pendingQueue().filter(x=>opIdentity(x)!==opIdentity(op)));
+    failedNow++;
+    notify(`Uma gravação pendente (${op.label||op.table}) foi recusada pelo servidor e saiu da fila para a lista de falhas, onde pode ser reenviada ou descartada: ${e.message||e}. As demais pendências seguem sincronizando.`);
    }
   }
   if(done)notify(`${done} gravação(ões) pendente(s) sincronizada(s) com a nuvem.`);
-  return{done,left:pendingQueue().length};
+  return{done,left:pendingQueue().length,failed:failedQueue().length,failedNow};
   })().finally(()=>{flushPromise=null});
   return flushPromise;
  }
@@ -177,13 +315,77 @@
  const savedMessage=(where,label)=>where==='queued'
   ?`${label} guardado neste aparelho SEM internet — pendente de sincronização. Ele sobe para a nuvem quando a conexão voltar.`
   :`${label} salvo na nuvem.`;
+ // Paginação real: SF_DATA.list limita cada página a 500; buscamos as
+ // páginas seguintes (offset) até acabar. Teto de segurança de 20 páginas
+ // (10.000 registros): se bater, truncated=true e a tela avisa — nunca
+ // fingimos que a lista está completa.
+ const PAGE_SIZE=500,MAX_PAGES=20;
+ async function listAll(table,opts={}){
+  const rows=[],seen=new Set();let truncated=false;
+  for(let pageIndex=0;pageIndex<MAX_PAGES;pageIndex++){
+   const batch=await window.SF_DATA.list(table,{...opts,limit:PAGE_SIZE,offset:pageIndex*PAGE_SIZE});
+   let added=0;
+   (batch||[]).forEach(r=>{const k=r&&r.id!=null?String(r.id):null;if(k&&seen.has(k))return;if(k)seen.add(k);rows.push(r);added++});
+   if(!batch||batch.length<PAGE_SIZE)break;
+   if(!added)break; // fonte ignorou offset: não entra em loop
+   if(pageIndex===MAX_PAGES-1)truncated=true;
+  }
+  return{rows,truncated};
+ }
+ // URLs assinadas valem 1h: guardamos a expiração e renovamos antes de
+ // vencer (timer + volta para a aba), para foto/documento não quebrarem
+ // com o app aberto. cloudState.signed[id]={url,path,expiresAt}.
+ const SIGNED_TTL_SECONDS=3600;
+ let signedRenewTimer=null,signedRefreshing=null;
+ const signedEntryFresh=(entry,marginMs=120000)=>!!(entry&&entry.url&&entry.expiresAt>Date.now()+marginMs);
+ function rememberSigned(id,path,url){
+  if(!id||!url)return;
+  cloudState.signed[id]={url,path:path||'',expiresAt:Date.now()+SIGNED_TTL_SECONDS*1000};
+  scheduleSignedRenewal();
+ }
+ function scheduleSignedRenewal(){
+  clearTimeout(signedRenewTimer);
+  const entries=Object.values(cloudState.signed);
+  if(!entries.length)return;
+  const earliest=Math.min(...entries.map(e=>e.expiresAt));
+  const wait=Math.max(1000,earliest-Date.now()-60000); // renova 1 min antes
+  signedRenewTimer=setTimeout(()=>{refreshSignedUrls().catch(()=>{})},wait);
+  signedRenewTimer?.unref?.();
+ }
+ async function refreshSignedUrls(force=false){
+  if(signedRefreshing)return signedRefreshing;
+  if(!isCloudUser()||!window.SF_DATA)return false;
+  signedRefreshing=(async()=>{
+   const jobs=[];
+   ['gallery','documents'].forEach(name=>{
+    (cloudState.data[name]||[]).forEach(item=>{
+     if(item.storagePath&&(force||!signedEntryFresh(cloudState.signed[item.id])))
+      jobs.push(window.SF_DATA.createSignedUrl(item.storagePath,SIGNED_TTL_SECONDS)
+       .then(url=>{if(url)rememberSigned(item.id,item.storagePath,url)}).catch(()=>{}));
+    });
+   });
+   await Promise.all(jobs);
+   ['gallery','documents'].forEach(name=>{
+    if(Array.isArray(cloudState.data[name]))
+     cloudState.data[name]=cloudState.data[name].map(x=>({...x,signedUrl:cloudState.signed[x.id]?.url||x.signedUrl||''}));
+   });
+   scheduleSignedRenewal();
+   if(!jobs.length)return true; // nada venceu: não re-renderiza à toa
+   const active=document.querySelector('.sf-module-page.active');
+   if(active&&(active.id==='page-gallery'||active.id==='page-documents'))render(active.id.replace('page-',''));
+   return true;
+  })().finally(()=>{signedRefreshing=null});
+  return signedRefreshing;
+ }
+ if(typeof document!=='undefined'&&document.addEventListener)
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshSignedUrls().catch(()=>{})});
  // Jogos: competição/estado ao vivo vêm de colunas que o núcleo ainda
  // não mapeia; buscamos e mesclamos nos objetos já carregados.
  async function mergeGamesExtra(){
   if(!isCloudUser()||!window.SF_DATA)return;
   let rows;
   try{
-   rows=await window.SF_DATA.list('games',{select:'id,competition_id,status,current_period,home_score,away_score,live_base_home,live_base_away',limit:500});
+   const paged=await listAll('games',{select:'id,competition_id,status,current_period,home_score,away_score,live_base_home,live_base_away'});rows=paged.rows;cloudState.truncated.games=paged.truncated;
   }catch(e){cloudState.errors.games=e.message||String(e);return}
   delete cloudState.errors.games;
   cloudState.gameExtra={};
@@ -199,45 +401,56 @@
   const jobs=[];
   ['gallery','documents'].forEach(name=>{
    (cloudState.data[name]||[]).forEach(item=>{
-    if(item.storagePath&&!cloudState.signed[item.id])jobs.push(
-     window.SF_DATA.createSignedUrl(item.storagePath,3600)
-      .then(url=>{if(url)cloudState.signed[item.id]=url}).catch(()=>{}));
+    if(item.storagePath&&!signedEntryFresh(cloudState.signed[item.id]))jobs.push(
+     window.SF_DATA.createSignedUrl(item.storagePath,SIGNED_TTL_SECONDS)
+      .then(url=>{if(url)rememberSigned(item.id,item.storagePath,url)}).catch(()=>{}));
    });
   });
   await Promise.all(jobs);
   ['gallery','documents'].forEach(name=>{
-   if(Array.isArray(cloudState.data[name]))cloudState.data[name]=cloudState.data[name].map(x=>({...x,signedUrl:cloudState.signed[x.id]||''}));
+   if(Array.isArray(cloudState.data[name]))cloudState.data[name]=cloudState.data[name].map(x=>({...x,signedUrl:cloudState.signed[x.id]?.url||''}));
   });
+  scheduleSignedRenewal();
  }
+ let dueReminderTimer=null;
  function checkDueReminders(){
+  if(document.hidden)return; // não marca visto sem mostrar; tenta de novo visível
+  if(window.SF_NOTIFY_PREF&&!window.SF_NOTIFY_PREF('notifyTraining'))return;
   const nowTime=`${String(new Date().getHours()).padStart(2,'0')}:${String(new Date().getMinutes()).padStart(2,'0')}`;
-  const seen=read('sf-reminders-seen',[]);
-  const due=moduleData('reminders').filter(x=>x.date===dateNow()&&(!x.time||x.time<=nowTime)&&!seen.includes(x.id));
-  if(due.length&&(!window.SF_NOTIFY_PREF||window.SF_NOTIFY_PREF('notifyTraining')))setTimeout(()=>{notify(`${due.length} lembrete(s) para hoje: ${due.map(x=>x.title).slice(0,2).join(', ')}`);write('sf-reminders-seen',[...read('sf-reminders-seen',[]),...due.map(x=>x.id)])},600);
+  migrateLegacyLocalKeys();const seenK=seenKey();
+  const seen=read(seenK,[]);
+  const alive=moduleData('reminders');
+  const due=alive.filter(x=>x.date===dateNow()&&(!x.time||x.time<=nowTime)&&!seen.includes(x.id));
+  if(!due.length||dueReminderTimer)return;
+  dueReminderTimer=setTimeout(()=>{dueReminderTimer=null;if(document.hidden)return;notify(`${due.length} lembrete(s) para hoje: ${due.map(x=>x.title).slice(0,2).join(', ')}`);write(seenK,[...read(seenK,[]).filter(id=>alive.some(x=>x.id===id)),...due.map(x=>x.id)])},600);
  }
  async function loadModulesCloud(){
   if(!isCloudUser()||!window.SF_DATA)return;
   if(cloudState.loading)return cloudState.loading;
+  migrateLegacyLocalKeys();
   const userKey=String(window.SF_AUTH_USER.id||window.SF_AUTH_USER.email||'');
+  const scopeAtStart=accountScope();
   if(cloudState.userKey!==userKey){cloudState.data={};cloudState.signed={};cloudState.live=null;cloudState.userKey=userKey;cloudState.errorNotified=false}
+  if(cloudState.userKey!==userKey){cloudState.data={};cloudState.signed={};cloudState.truncated={};cloudState.live=null;cloudState.userKey=userKey;cloudState.errorNotified=false}
   cloudState.status='loading';
   const prevReminderIds=Array.isArray(cloudState.data.reminders)
    ?new Set(cloudState.data.reminders.map(x=>x.id)):null;
   cloudState.loading=(async()=>{
    await flushPending();
+   if(accountScope()!==scopeAtStart)return; // trocou de conta durante a carga
    const names=Object.keys(MODULES);
    const results=await Promise.allSettled(names.map(name=>
-    window.SF_DATA.list(MODULES[name].table,{order:{column:MODULES[name].order,ascending:false},limit:500})));
+    listAll(MODULES[name].table,{order:{column:MODULES[name].order,ascending:false}})));
    const failed=[];
    results.forEach((res,i)=>{
     const name=names[i];
-    if(res.status==='fulfilled'){delete cloudState.errors[name];setModuleData(name,applyPending(name,(res.value||[]).slice().reverse().map(MAP_FROM_CLOUD[name])))}
+    if(res.status==='fulfilled'){delete cloudState.errors[name];cloudState.truncated[name]=!!res.value.truncated;setModuleData(name,applyPending(name,(res.value.rows||[]).slice().reverse().map(MAP_FROM_CLOUD[name])))}
     else{cloudState.errors[name]=res.reason?.message||String(res.reason);failed.push(MODULES[name].label);
      if(!Array.isArray(cloudState.data[name]))cloudState.data[name]=applyPending(name,read(cacheKey(name),[]));}
    });
    // Nomes dos exercícios da biblioteca p/ os planos (best effort).
-   try{const ex=await window.SF_DATA.list('exercise_library',{select:'id,name',limit:500});
-    cloudState.exerciseNames={};(ex||[]).forEach(x=>{cloudState.exerciseNames[x.id]=x.name});}catch{/* planos seguem sem nomes */}
+   try{const ex=await listAll('exercise_library',{select:'id,name'});
+    cloudState.exerciseNames={};(ex.rows||[]).forEach(x=>{cloudState.exerciseNames[x.id]=x.name});cloudState.truncated.exercises=ex.truncated;}catch{/* planos seguem sem nomes */}
    await mergeGamesExtra();
    await signModuleFiles();
    cloudState.status=failed.length?'error':'ready';
@@ -246,8 +459,7 @@
     notify(`Não foi possível carregar da nuvem: ${failed.join(', ')}. A tela mostra o cache deste aparelho (pode estar desatualizado). Confira a conexão e se MIGRACAO-MODULOS-NUVEM.sql foi aplicada no Supabase.`);
    }
    startModulesRealtime();
-   if(!window.SF_AUTH_USER?.demo)window.SF_REMINDERS=moduleData('reminders');
-   window.dispatchEvent(new CustomEvent('sf:reminders-updated',{detail:{count:window.SF_REMINDERS.length}}));
+   if(!window.SF_AUTH_USER?.demo)publishReminders();
    if(prevReminderIds&&window.SF_AUTH_USER?.role==='student'){
     const fresh=moduleData('reminders').filter(x=>!prevReminderIds.has(x.id));
     if(fresh.length&&(!window.SF_NOTIFY_PREF||window.SF_NOTIFY_PREF('notifyTraining')))notify(`Novo lembrete: ${fresh.map(x=>x.title).slice(0,2).join(', ')}`);
@@ -290,7 +502,7 @@
  }
  function stopModulesRealtime(){
   cloudState.subs.forEach(u=>{try{u()}catch{/* já encerrada */}});
-  cloudState.subs=[];cloudState.subbed=new Set();cloudState.data={};cloudState.signed={};cloudState.live=null;
+  cloudState.subs=[];cloudState.subbed=new Set();cloudState.data={};cloudState.signed={};cloudState.truncated={};clearTimeout(signedRenewTimer);cloudState.live=null;
   cloudState.status='idle';cloudState.userKey='';cloudState.errors={};
  }
  // Nota de estado no topo de cada módulo (cache/pendente/erro honesto).
@@ -301,16 +513,23 @@
   if(cloudState.status==='loading')parts.push('Carregando da nuvem…');
   if(name&&cloudState.errors[name])parts.push(`Sem confirmação da nuvem para ${MODULES[name].label}: mostrando o cache deste aparelho, que pode estar desatualizado. (${esc(cloudState.errors[name])})`);
   else if(pageId==='live-score'&&cloudState.errors.games)parts.push(`Estado ao vivo sem confirmação da nuvem (${esc(cloudState.errors.games)}). Aplique MIGRACAO-MODULOS-NUVEM.sql no Supabase.`);
-  const pending=pendingQueue().length;
+  if(name&&cloudState.truncated[name])parts.push(`Mostrando os ${moduleData(name).length} registros mais recentes de ${MODULES[name].label}; há registros mais antigos na nuvem além do limite de leitura desta tela.`);
+ const pending=pendingQueue().length;
   if(pending)parts.push(`${pending} gravação(ões) feita(s) sem internet aguardando sincronização — ainda NÃO estão na nuvem.`);
+  if(pending>=PENDING_LIMIT)parts.push(`Fila offline cheia (${PENDING_LIMIT}): novas gravações offline estão bloqueadas até sincronizar.`);
   if(!navigator.onLine)parts.push('Você está offline: leitura pelo cache; gravações novas entram na fila pendente.');
-  return parts.length?`<div class="sf-module-note" role="status">${parts.map(esc).join(' ')}</div>`:'';
+  const note=parts.length?`<div class="sf-module-note" role="status">${parts.map(esc).join(' ')}</div>`:'';
+  return note+failedNoteHtml();
  }
  // ---- Placar ao vivo na nuvem ---------------------------------------
  // Placar atual = base (games.live_base_*) + soma de game_score_events.
  function liveMatchLocal(){
-  const m=read('sf-live-match',null);
-  return m&&m.gameId?m:null;
+  migrateLegacyLocalKeys();
+  const m=read(liveKey(),null);
+  if(!m||!m.gameId)return null;
+  const uid=String(window.SF_AUTH_USER?.id||'');
+  if(m.ownerUid&&uid&&m.ownerUid!==uid)return null; // placar de outra conta
+  return m;
  }
  function currentLiveMatch(){
   if(cloudState.live)return cloudState.live;
@@ -319,14 +538,14 @@
   return liveMatchLocal();
  }
  function setLiveMatch(m){
-  cloudState.live=m;
-  if(m)write('sf-live-match',m);else localStorage.removeItem('sf-live-match');
+  cloudState.live=m?{...m,ownerUid:String(window.SF_AUTH_USER?.id||'')}:null;
+  if(m)write(liveKey(),cloudState.live);else{try{localStorage.removeItem(liveKey())}catch{/* sem storage */}}
   const g=(window.SF_APP_DATA?.games||[]).find(x=>x.id===m?.gameId);
-  if(g&&m){g.us=m.home;g.them=m.away;g.status='Ao vivo';g.period=m.period;g.competitionId=m.competitionId||g.competitionId||''}
+  if(g&&m){g.us=m.home;g.them=m.away;g.status='Ao vivo';g.period=m.period;g.competitionId=m.competitionId||g.competitionId||'';if(m.baseHome!==undefined)g.liveBaseHome=m.baseHome;if(m.baseAway!==undefined)g.liveBaseAway=m.baseAway}
  }
  async function fetchLiveScore(gameId){
   const extra=cloudState.gameExtra[gameId]||{};
-  const events=await window.SF_DATA.list('game_score_events',{filters:{game_id:gameId},order:{column:'created_at',ascending:true},limit:500});
+  const pagedEvents=await listAll('game_score_events',{filters:{game_id:gameId},order:{column:'created_at',ascending:true}});const events=pagedEvents.rows;if(pagedEvents.truncated)notify('Placar com eventos demais para somar nesta tela (limite de leitura); confira o resultado antes de finalizar.');
   const baseHome=extra.live_base_home??null,baseAway=extra.live_base_away??null;
   let home=baseHome||0,away=baseAway||0;
   (events||[]).forEach(e=>{if(e.side==='home')home+=Number(e.points)||0;else away+=Number(e.points)||0});
@@ -337,6 +556,7 @@
   return{home:Math.max(0,Math.min(300,home)),away:Math.max(0,Math.min(300,away)),baseHome,baseAway,pending,events:events||[]};
  }
  async function refreshLiveFromCloud(){
+  if(liveTransition)return; // finalizar/cancelar/iniciar em andamento decide o estado
   if(!isCloudUser()||!window.SF_DATA)return;
   await mergeGamesExtra();
   const m=currentLiveMatch();
@@ -367,18 +587,42 @@
    pending?'<button type="button" class="sf-module-chip" data-sf-action="sync-pending">Sincronizar pendentes agora</button>':'',
    legacy?'<button type="button" class="sf-module-chip" data-sf-action="migrate-legacy">Enviar registros locais antigos para a nuvem</button>':''
   ].filter(Boolean).join(' ');
-  return`<div class="sf-module-note" role="status">${esc(parts.join(' '))}${buttons?`<div style="margin-top:8px;display:flex;gap:7px;flex-wrap:wrap">${buttons}</div>`:''}</div>`;
+  return`<div class="sf-module-note" role="status">${esc(parts.join(' '))}${buttons?`<div style="margin-top:8px;display:flex;gap:7px;flex-wrap:wrap">${buttons}</div>`:''}</div>`+failedNoteHtml();
  }
  function competitionLinkPanel(all,allGames){
   if(!all.length||!allGames.length)return'';
   return panel('Vincular partida a uma competição',`<form data-sf-form="competition-link" class="sf-module-form-grid"><label>Partida do calendário<select name="gameId" required>${allGames.map(g=>`<option value="${esc(g.id)}">${esc(g.date||'')} · ${esc(g.opponent||'Partida')}${g.competitionId?' (já vinculada)':''}</option>`).join('')}</select></label><label>Competição<select name="competitionId"><option value="">Sem competição (desvincular)</option>${all.map(c=>`<option value="${esc(c.id)}">${esc(c.title)} · ${esc(c.season||'')}</option>`).join('')}</select></label><div class="wide"><button class="sf-module-action">Salvar vínculo</button></div></form><div class="sf-module-note">O vínculo fica gravado na partida (games.competition_id) e alimenta a classificação acima.</div>`);
  }
  // ---- Registros locais antigos -> nuvem (ação explícita do ADM) -----
+ // O marcador de já migrados é do APARELHO (não por conta): se um ADM
+ // já enviou, outro ADM no mesmo aparelho não envia de novo. Além disso
+ // o id na nuvem é determinístico (derivado do id local), então mesmo
+ // perdendo o marcador o upsert cai na mesma linha — sem duplicar.
  const legacyMigrated=()=>read('sf-modules-legacy-migrated',[]);
+ function legacyUuid(name,id){
+  const text=`sf-legacy:${name}:${id}`;
+  let h1=0xdeadbeef,h2=0x41c6ce57,h3=0x9e3779b9,h4=0x85ebca6b;
+  for(let i=0;i<text.length;i++){
+   const c=text.charCodeAt(i);
+   h1=Math.imul(h1^c,2654435761);h2=Math.imul(h2^c,1597334677);
+   h3=Math.imul(h3^c,2246822519);h4=Math.imul(h4^c,3266489917);
+  }
+  const hex=[h1,h2,h3,h4].map(h=>(h>>>0).toString(16).padStart(8,'0')).join('');
+  return `${hex.slice(0,8)}-${hex.slice(8,12)}-5${hex.slice(13,16)}-${(8+(parseInt(hex[16],16)&3)).toString(16)}${hex.slice(17,20)}-${hex.slice(20,32)}`;
+ }
  function legacyRecords(){
   const done=new Set(legacyMigrated());const out={};
   Object.entries(MODULES).forEach(([name,mod])=>{
-   out[name]=read(mod.key,[]).filter(x=>x&&!done.has(`${name}:${x.id}`)&&(!isUuid(x.id)||x.data));
+   const seenIds=new Set();
+   out[name]=read(mod.key,[]).filter(x=>{
+    if(!x||x.cloud||done.has(`${name}:${x.id}`)||(isUuid(x.id)&&!x.data))return false;
+    if(seenIds.has(String(x.id)))return false; // duplicado no próprio aparelho
+    seenIds.add(String(x.id));
+    // Lembrete vencido (>24h) não é migrado: subir agora reviveria o
+    // aviso por mais 24h. Ele fica só no histórico local, sem contar.
+    if(name==='reminders'&&!reminderAlive(x))return false;
+    return true;
+   });
   });
   return out;
  }
@@ -395,55 +639,68 @@
   const legacy=legacyRecords();const total=Object.values(legacy).reduce((n,l)=>n+l.length,0);
   if(!total){notify('Não há registros locais antigos pendentes neste aparelho.');return}
   if(!(await askConfirm(`Enviar ${total} registro(s) que estão só neste aparelho para a nuvem? Eles passam a valer para toda a equipe. Registros sem atleta da nuvem vinculado serão pulados e avisados.`)))return;
-  const done=new Set(legacyMigrated());let sent=0;const skipped=[];
-  const mark=(name,x)=>done.add(`${name}:${x.id}`);
+  const done=new Set(legacyMigrated());let sent=0,already=0;const skipped=[],errors=[];
+  // Marca e GRAVA na hora, registro a registro: se algo falhar no meio,
+  // o que já subiu não sobe de novo na próxima tentativa.
+  const mark=(name,x)=>{done.add(`${name}:${x.id}`);write('sf-modules-legacy-migrated',[...done])};
+  const attempt=async(name,x,label,fn)=>{
+   if(moduleData(name).some(row=>row.id===legacyUuid(name,x.id))){mark(name,x);already++;return}
+   try{await fn(legacyUuid(name,x.id));mark(name,x);sent++}
+   catch(e){errors.push(`${label}: ${e.message||e}`)}
+  };
   for(const x of legacy.stats){
    if(!isUuid(x.athleteId)){skipped.push('estatística sem atleta da nuvem');continue}
-   await window.SF_DATA.upsert('player_game_stats',{id:newUuid(),athlete_id:x.athleteId,game_id:isUuid(x.gameId)?x.gameId:null,game_date:x.date||dateNow(),points:+x.pts||0,assists:+x.ast||0,rebounds:+x.reb||0,steals:+x.stl||0,blocks:+x.blk||0,fouls:+x.fouls||0,field_goals_made:+x.fgm||0,field_goals_attempted:+x.fga||0,threes_made:+x.tpm||0,threes_attempted:+x.tpa||0},'id');
-   mark('stats',x);sent++;
+   await attempt('stats',x,'estatística',id=>window.SF_DATA.upsert('player_game_stats',{id,athlete_id:x.athleteId,game_id:isUuid(x.gameId)?x.gameId:null,game_date:x.date||dateNow(),points:+x.pts||0,assists:+x.ast||0,rebounds:+x.reb||0,steals:+x.stl||0,blocks:+x.blk||0,fouls:+x.fouls||0,field_goals_made:+x.fgm||0,field_goals_attempted:+x.fga||0,threes_made:+x.tpm||0,threes_attempted:+x.tpa||0},'id'));
   }
   for(const x of legacy.assessments){
    if(!isUuid(x.athleteId)){skipped.push('avaliação sem atleta da nuvem');continue}
-   await window.SF_DATA.upsert('physical_assessments',{id:newUuid(),athlete_id:x.athleteId,measured_on:x.date||dateNow(),height_cm:x.height??null,weight_kg:x.weight??null,wingspan_cm:x.wingspan??null,vertical_jump_cm:x.vertical??null,sprint_20m_seconds:x.sprint??null,agility_seconds:x.agility??null,notes:x.notes||'',recorded_by:window.SF_AUTH_USER.id},'id');
-   mark('assessments',x);sent++;
+   await attempt('assessments',x,'avaliação',id=>window.SF_DATA.upsert('physical_assessments',{id,athlete_id:x.athleteId,measured_on:x.date||dateNow(),height_cm:x.height??null,weight_kg:x.weight??null,wingspan_cm:x.wingspan??null,vertical_jump_cm:x.vertical??null,sprint_20m_seconds:x.sprint??null,agility_seconds:x.agility??null,notes:x.notes||'',recorded_by:window.SF_AUTH_USER.id},'id'));
   }
   for(const x of legacy.plans){
-   await window.SF_DATA.upsert('training_plans',{id:newUuid(),title:x.title||'Plano',position:x.position||'Todas as posições',goal:x.goal||'Fundamentos',sessions_per_week:Math.min(7,Math.max(1,+x.frequency||3)),session_notes:x.sessions||'',exercise_ids:x.drills||[],created_by:window.SF_AUTH_USER.id},'id');
-   mark('plans',x);sent++;
+   await attempt('plans',x,'plano',id=>window.SF_DATA.upsert('training_plans',{id,title:x.title||'Plano',position:x.position||'Todas as posições',goal:x.goal||'Fundamentos',sessions_per_week:Math.min(7,Math.max(1,+x.frequency||3)),session_notes:x.sessions||'',exercise_ids:x.drills||[],created_by:window.SF_AUTH_USER.id},'id'));
   }
   for(const x of legacy.competitions){
-   await window.SF_DATA.upsert('competitions',{id:newUuid(),title:x.title||'Competição',season:x.season||'',format:x.format||'Fase de grupos',status:['Programada','Em andamento','Encerrada'].includes(x.status)?x.status:'Programada',teams:Array.isArray(x.teams)?x.teams:[]},'id');
-   mark('competitions',x);sent++;
+   await attempt('competitions',x,'competição',id=>window.SF_DATA.upsert('competitions',{id,title:x.title||'Competição',season:x.season||'',format:x.format||'Fase de grupos',status:['Programada','Em andamento','Encerrada'].includes(x.status)?x.status:'Programada',teams:Array.isArray(x.teams)?x.teams:[]},'id'));
   }
   for(const x of legacy.reminders){
+   if(!reminderAlive(x)){skipped.push('lembrete vencido não foi revivido');mark('reminders',x);continue}
    const when=new Date(`${x.date||dateNow()}T${x.time||'09:00'}:00`);
-   await window.SF_DATA.upsert('sf_reminders',{id:newUuid(),title:x.title||'Lembrete',kind:x.kind||'Outro',remind_at:when.toISOString(),body:x.body||'',related:x.related||'',athlete_id:isUuid(x.athleteId)?x.athleteId:null,created_by:window.SF_AUTH_USER.id},'id');
-   mark('reminders',x);sent++;
+   if(isNaN(when)){skipped.push('lembrete com data inválida');mark('reminders',x);continue}
+   // created_at original preservado: o prazo de 24h continua contando
+   // de quando o ADM mandou, não da migração.
+   const sentAt=Date.parse(x.createdAt||'');
+   await attempt('reminders',x,'lembrete',id=>window.SF_DATA.upsert('sf_reminders',{id,title:x.title||'Lembrete',kind:x.kind||'Outro',remind_at:when.toISOString(),body:x.body||'',related:x.related||'',athlete_id:isUuid(x.athleteId)?x.athleteId:null,created_by:window.SF_AUTH_USER.id,...(isNaN(sentAt)?{}:{created_at:new Date(sentAt).toISOString()})},'id'));
   }
   for(const x of legacy.gallery){
    if(x.kind==='video'&&x.url){
-    await window.SF_DATA.upsert('team_media',{id:newUuid(),kind:'video',storage_path:null,external_url:x.url,file_name:x.name||'Vídeo',mime_type:'',file_size:0,caption:x.name||'Vídeo',uploaded_by:window.SF_AUTH_USER.id},'id');
+    await attempt('gallery',x,'vídeo da galeria',id=>window.SF_DATA.upsert('team_media',{id,kind:'video',storage_path:null,external_url:x.url,file_name:x.name||'Vídeo',mime_type:'',file_size:0,caption:x.name||'Vídeo',uploaded_by:window.SF_AUTH_USER.id},'id'));
    }else if(x.data){
-    const blob=dataUrlToBlob(x.data);const file=new File([blob],(x.name||'foto').replace(/\.[^.]+$/,'')+'.jpg',{type:blob.type||'image/jpeg'});
-    const up=await window.SF_DATA.uploadPrivate(file,'gallery');
-    try{await window.SF_DATA.upsert('team_media',{id:newUuid(),kind:'image',storage_path:up.path,external_url:null,file_name:up.fileName,mime_type:up.mimeType,file_size:up.fileSize,caption:x.name||up.fileName,uploaded_by:window.SF_AUTH_USER.id},'id')}
-    catch(e){await window.SF_DATA.removePrivate(up.path).catch(()=>{});throw e}
-   }else{skipped.push('item de galeria sem arquivo/link');continue}
-   mark('gallery',x);sent++;
+    await attempt('gallery',x,'foto da galeria',async id=>{
+     const blob=dataUrlToBlob(x.data);const file=new File([blob],(x.name||'foto').replace(/\.[^.]+$/,'')+'.jpg',{type:blob.type||'image/jpeg'});
+     const up=await window.SF_DATA.uploadPrivate(file,'gallery');
+     try{await window.SF_DATA.upsert('team_media',{id,kind:'image',storage_path:up.path,external_url:null,file_name:up.fileName,mime_type:up.mimeType,file_size:up.fileSize,caption:x.name||up.fileName,uploaded_by:window.SF_AUTH_USER.id},'id')}
+     catch(e){await window.SF_DATA.removePrivate(up.path).catch(()=>{});throw e}
+    });
+   }else skipped.push('item de galeria sem arquivo/link');
   }
   for(const x of legacy.documents){
    if(!x.data){skipped.push('documento sem arquivo local');continue}
-   const blob=dataUrlToBlob(x.data);
+   let blob;
+   try{blob=dataUrlToBlob(x.data)}catch{skipped.push('documento local ilegível');continue}
    if(blob.size>10*1024*1024){skipped.push(`documento "${x.name}" acima de 10 MB`);continue}
-   const file=new File([blob],x.name||'documento',{type:x.type||blob.type});
-   const up=await window.SF_DATA.uploadPrivate(file,'documents');
-   try{await window.SF_DATA.upsert('team_documents',{id:newUuid(),storage_path:up.path,file_name:up.fileName,mime_type:up.mimeType,file_size:up.fileSize,description:'',uploaded_by:window.SF_AUTH_USER.id},'id')}
-   catch(e){await window.SF_DATA.removePrivate(up.path).catch(()=>{});throw e}
-   mark('documents',x);sent++;
+   await attempt('documents',x,'documento',async id=>{
+    const file=new File([blob],x.name||'documento',{type:x.type||blob.type});
+    const up=await window.SF_DATA.uploadPrivate(file,'documents');
+    try{await window.SF_DATA.upsert('team_documents',{id,storage_path:up.path,file_name:up.fileName,mime_type:up.mimeType,file_size:up.fileSize,description:'',uploaded_by:window.SF_AUTH_USER.id},'id')}
+    catch(e){await window.SF_DATA.removePrivate(up.path).catch(()=>{});throw e}
+   });
   }
-  write('sf-modules-legacy-migrated',[...done]);
   await loadModulesCloud();
-  notify(`${sent} registro(s) local(is) enviado(s) para a nuvem.${skipped.length?` Pulados: ${[...new Set(skipped)].join('; ')}.`:' '}`);
+  const parts=[`${sent} registro(s) local(is) enviado(s) para a nuvem.`];
+  if(already)parts.push(`${already} já estava(m) na nuvem e não foi(ram) duplicado(s).`);
+  if(skipped.length)parts.push(`Pulados: ${[...new Set(skipped)].join('; ')}.`);
+  if(errors.length)parts.push(`Falharam e continuam só neste aparelho (tente de novo): ${errors.slice(0,3).join('; ')}${errors.length>3?` e mais ${errors.length-3}`:''}.`);
+  notify(parts.join(' '));
  }
  const exerciseSeed=[
   ['Drible de controle','Fundamentos','15 min','Controle baixo, alternância de mãos e proteção da bola.','Todas'],
@@ -609,8 +866,8 @@
   const shortcuts=student?'':`<section class="sf-module-panel"><h3>Áreas principais</h3><div class="sf-module-tools"><button class="secondary-btn" data-go="trainings" type="button">Treinamentos</button><button class="secondary-btn" data-go="attendance" type="button">Frequência</button><button class="secondary-btn" data-go="games" type="button">Calendário e jogos</button><button class="secondary-btn" data-go="reports" type="button">Relatórios</button></div></section>`;
   page('sports-hub',`${hubSyncNote()}<div class="sf-module-note">${esc(intro)}</div><div class="sf-module-grid">${items.map(([id,ico,t,s])=>`<button type="button" class="sf-module-card" data-sf-page="${id}">${icon(ico)}<span><strong>${t}</strong><small>${s}</small></span></button>`).join('')}</div>${shortcuts}`);
 }
- function renderPerformance(){const all=moduleData('stats');const sums=new Map();all.forEach(x=>{const p=sums.get(x.athleteId)||{pts:0,ast:0,reb:0,stl:0,blk:0,fgm:0,fga:0,tpm:0,tpa:0,games:0};['pts','ast','reb','stl','blk'].forEach(k=>p[k]+=Number(x[k])||0);p.games++;p.fgm=(p.fgm||0)+(Number(x.fgm)||0);p.fga=(p.fga||0)+(Number(x.fga)||0);p.tpm=(p.tpm||0)+(Number(x.tpm)||0);p.tpa=(p.tpa||0)+(Number(x.tpa)||0);sums.set(x.athleteId,p)});const rows=athletes().map(a=>({a,s:sums.get(a.id)||{pts:0,ast:0,reb:0,stl:0,blk:0,fgm:0,fga:0,tpm:0,tpa:0,games:0}}));const leaders=rows.slice().filter(x=>x.s.games>0).sort((x,y)=>y.s.pts-x.s.pts||y.s.ast-x.s.ast||y.s.reb-x.s.reb);page('performance',`${noAthletes()}${canWrite()?panel('Registrar desempenho por partida',`<form data-sf-form="stats" class="sf-module-form-grid"><label>Atleta<select name="athleteId" required>${optionsAthletes()}</select></label>${field('Data da partida','', 'date',dateNow(),'name="date" required')}${field('Pontos','', 'number','0','name="pts" min="0" max="200" required')}${field('Assistências','', 'number','0','name="ast" min="0" max="100"')}${field('Rebotes','', 'number','0','name="reb" min="0" max="100"')}${field('Roubos de bola','', 'number','0','name="stl" min="0" max="50"')}${field('Bloqueios','', 'number','0','name="blk" min="0" max="50"')}${field('Faltas','', 'number','0','name="fouls" min="0" max="10"')}${field('Arremessos convertidos','', 'number','0','name="fgm" min="0" max="100"')}${field('Arremessos tentados','', 'number','0','name="fga" min="0" max="150"')}${field('Cestas de 3 convertidas','', 'number','0','name="tpm" min="0" max="50"')}${field('Cestas de 3 tentadas','', 'number','0','name="tpa" min="0" max="80"')}<label class="wide">Partida (opcional)<select name="gameId"><option value="">Sem partida vinculada</option>${games().map(g=>`<option value="${esc(g.id)}">${esc(g.opponent)} · ${esc(g.date)}</option>`).join('')}</select></label><div class="wide"><button class="sf-module-action" type="submit">Salvar estatísticas</button></div></form>`):''}${panel('Pontos por atleta',leaders.length?`<div class="sf-performance-bars">${leaders.slice(0,8).map(({a,s})=>`<div class="sf-performance-bar-row"><span>${esc(a.name)}</span><div><i style="width:${Math.max(3,Math.round(s.pts/Math.max(1,leaders[0].s.pts)*100))}%"></i></div><b>${s.pts}</b></div>`).join('')}</div>`:'<div class="sf-module-empty">Registre resultados individuais para formar o gráfico.</div>')}${panel('Liderança estatística · pontos',leaders.length?`<div class="sf-module-table-wrap"><table class="sf-module-table"><thead><tr><th>POSIÇÃO</th><th>ATLETA</th><th>PTS</th><th>AST</th><th>REB</th><th>JOGOS</th></tr></thead><tbody>${leaders.map(({a,s},i)=>`<tr><td>${i+1}º</td><td>${esc(a.name)}</td><td>${s.pts}</td><td>${s.ast}</td><td>${s.reb}</td><td>${s.games}</td></tr>`).join('')}</tbody></table></div>`:'<div class="sf-module-empty">O ranking será calculado após os primeiros lançamentos de estatísticas.</div>')}${panel('Resumo por atleta',rows.length?`<div class="sf-module-table-wrap"><table class="sf-module-table"><thead><tr><th>ATLETA</th><th>JOGOS</th><th>PTS</th><th>AST</th><th>REB</th><th>ROUBOS</th><th>TOCOS</th><th>FG%</th><th>3P%</th></tr></thead><tbody>${rows.map(({a,s})=>`<tr><td>${esc(a.name)}</td><td>${s.games}</td><td>${s.pts}</td><td>${s.ast}</td><td>${s.reb}</td><td>${s.stl}</td><td>${s.blk}</td><td>${s.fga?Math.round(s.fgm/s.fga*100)+'%':'—'}</td><td>${s.tpa?Math.round(s.tpm/s.tpa*100)+'%':'—'}</td></tr>`).join('')}</tbody></table></div>`:'<div class="sf-module-empty">Cadastre atletas para visualizar as estatísticas.</div>')}${panel('Lançamentos recentes',all.length?all.slice(-8).reverse().map(x=>`<div class="sf-module-row"><div><strong>${esc(athletes().find(a=>a.id===x.athleteId)?.name||'Atleta removido')}</strong><small>${esc(x.date)} · ${esc(x.pts)} pontos · ${esc(x.ast)} assistências · ${esc(x.reb)} rebotes</small></div>${canWrite()?`<button data-sf-action="delete-stat" data-id="${esc(x.id)}" class="sf-module-danger">Excluir</button>`:''}</div>`).join(''):'<div class="sf-module-empty">Nenhum desempenho lançado.</div>')}`)}
- function renderAssessments(){const all=moduleData('assessments');page('assessments',`${noAthletes()}${canWrite()?panel('Nova avaliação',`<form data-sf-form="assessment" class="sf-module-form-grid"><label>Atleta<select name="athleteId" required>${optionsAthletes()}</select></label>${field('Data','', 'date',dateNow(),'name="date" required')}${field('Altura (cm)','', 'number','','name="height" min="80" max="240" step="0.1"')}${field('Peso (kg)','', 'number','','name="weight" min="20" max="250" step="0.1"')}${field('Envergadura (cm)','', 'number','','name="wingspan" min="80" max="260" step="0.1"')}${field('Impulsão vertical (cm)','', 'number','','name="vertical" min="0" max="120" step="0.1"')}${field('Corrida 20 m (segundos)','', 'number','','name="sprint" min="1" max="30" step="0.01"')}${field('Agilidade (segundos)','', 'number','','name="agility" min="1" max="60" step="0.01"')}<label class="wide">Observações<textarea name="notes" maxlength="400" placeholder="Observações técnicas, sem diagnóstico médico."></textarea></label><div class="wide"><button class="sf-module-action">Salvar avaliação</button></div></form>`):''}${panel('Histórico de avaliações',all.length?all.slice().reverse().map(x=>`<div class="sf-module-row"><div><strong>${esc(athletes().find(a=>a.id===x.athleteId)?.name||'Atleta')} · ${esc(x.date)}</strong><small>${x.height?`Altura ${x.height} cm · `:''}${x.weight?`Peso ${x.weight} kg · `:''}${x.wingspan?`Envergadura ${x.wingspan} cm · `:''}${x.vertical?`Impulsão ${x.vertical} cm · `:''}${x.sprint?`20 m ${x.sprint}s`:''}</small></div>${canWrite()?`<button data-sf-action="delete-assessment" data-id="${esc(x.id)}" class="sf-module-danger">Excluir</button>`:''}</div>`).join(''):'<div class="sf-module-empty">Nenhuma avaliação cadastrada.</div>')}<div class="sf-module-note">Registros para acompanhamento esportivo, não diagnóstico clínico. Para atletas menores de idade, obtenha autorização dos responsáveis e limite o acesso aos dados.</div>`)}
+ function renderPerformance(){const all=moduleData('stats');const sums=new Map();all.forEach(x=>{const p=sums.get(x.athleteId)||{pts:0,ast:0,reb:0,stl:0,blk:0,fouls:0,fgm:0,fga:0,tpm:0,tpa:0,games:0};['pts','ast','reb','stl','blk','fouls'].forEach(k=>p[k]+=Number(x[k])||0);p.games++;p.fgm=(p.fgm||0)+(Number(x.fgm)||0);p.fga=(p.fga||0)+(Number(x.fga)||0);p.tpm=(p.tpm||0)+(Number(x.tpm)||0);p.tpa=(p.tpa||0)+(Number(x.tpa)||0);sums.set(x.athleteId,p)});const rows=athletes().map(a=>({a,s:sums.get(a.id)||{pts:0,ast:0,reb:0,stl:0,blk:0,fouls:0,fgm:0,fga:0,tpm:0,tpa:0,games:0}}));const leaders=rows.slice().filter(x=>x.s.games>0).sort((x,y)=>y.s.pts-x.s.pts||y.s.ast-x.s.ast||y.s.reb-x.s.reb);page('performance',`${noAthletes()}${canWrite()?panel('Registrar desempenho por partida',`<form data-sf-form="stats" class="sf-module-form-grid"><label>Atleta<select name="athleteId" required>${optionsAthletes()}</select></label>${field('Data da partida','', 'date',dateNow(),'name="date" required')}${field('Pontos','', 'number','0','name="pts" min="0" max="200" required')}${field('Assistências','', 'number','0','name="ast" min="0" max="100"')}${field('Rebotes','', 'number','0','name="reb" min="0" max="100"')}${field('Roubos de bola','', 'number','0','name="stl" min="0" max="50"')}${field('Bloqueios','', 'number','0','name="blk" min="0" max="50"')}${field('Faltas','', 'number','0','name="fouls" min="0" max="10"')}${field('Arremessos convertidos','', 'number','0','name="fgm" min="0" max="100"')}${field('Arremessos tentados','', 'number','0','name="fga" min="0" max="150"')}${field('Cestas de 3 convertidas','', 'number','0','name="tpm" min="0" max="50"')}${field('Cestas de 3 tentadas','', 'number','0','name="tpa" min="0" max="80"')}<label class="wide">Partida (opcional)<select name="gameId"><option value="">Sem partida vinculada</option>${games().map(g=>`<option value="${esc(g.id)}">${esc(g.opponent)} · ${esc(g.date)}</option>`).join('')}</select></label><div class="wide"><button class="sf-module-action" type="submit">Salvar estatísticas</button></div></form>`):''}${panel('Pontos por atleta',leaders.length?`<div class="sf-performance-bars">${leaders.slice(0,8).map(({a,s})=>`<div class="sf-performance-bar-row"><span>${esc(a.name)}</span><div><i style="width:${Math.max(3,Math.round(s.pts/Math.max(1,leaders[0].s.pts)*100))}%"></i></div><b>${s.pts}</b></div>`).join('')}</div>`:'<div class="sf-module-empty">Registre resultados individuais para formar o gráfico.</div>')}${panel('Liderança estatística · pontos',leaders.length?`<div class="sf-module-table-wrap"><table class="sf-module-table"><thead><tr><th>POSIÇÃO</th><th>ATLETA</th><th>PTS</th><th>AST</th><th>REB</th><th>JOGOS</th></tr></thead><tbody>${leaders.map(({a,s},i)=>`<tr><td>${i+1}º</td><td>${esc(a.name)}</td><td>${s.pts}</td><td>${s.ast}</td><td>${s.reb}</td><td>${s.games}</td></tr>`).join('')}</tbody></table></div>`:'<div class="sf-module-empty">O ranking será calculado após os primeiros lançamentos de estatísticas.</div>')}${panel('Resumo por atleta',rows.length?`<div class="sf-module-table-wrap"><table class="sf-module-table"><thead><tr><th>ATLETA</th><th>JOGOS</th><th>PTS</th><th>AST</th><th>REB</th><th>ROUBOS</th><th>TOCOS</th><th>FALTAS</th><th>FG%</th><th>3P%</th></tr></thead><tbody>${rows.map(({a,s})=>`<tr><td>${esc(a.name)}</td><td>${s.games}</td><td>${s.pts}</td><td>${s.ast}</td><td>${s.reb}</td><td>${s.stl}</td><td>${s.blk}</td><td>${s.fouls||0}</td><td>${s.fga?Math.round(s.fgm/s.fga*100)+'%':'—'}</td><td>${s.tpa?Math.round(s.tpm/s.tpa*100)+'%':'—'}</td></tr>`).join('')}</tbody></table></div>`:'<div class="sf-module-empty">Cadastre atletas para visualizar as estatísticas.</div>')}${panel('Lançamentos recentes',all.length?all.slice(-8).reverse().map(x=>`<div class="sf-module-row"><div><strong>${esc(athletes().find(a=>a.id===x.athleteId)?.name||'Atleta removido')}</strong><small>${esc(x.date)} · ${esc(x.pts)} pontos · ${esc(x.ast)} assistências · ${esc(x.reb)} rebotes · ${esc(x.stl??0)} roubos · ${esc(x.blk??0)} tocos · ${esc(x.fouls??0)} faltas · arremessos ${esc(x.fgm??0)}/${esc(x.fga??0)} · 3 pts ${esc(x.tpm??0)}/${esc(x.tpa??0)}</small></div>${canWrite()?`<button data-sf-action="delete-stat" data-id="${esc(x.id)}" class="sf-module-danger">Excluir</button>`:''}</div>`).join(''):'<div class="sf-module-empty">Nenhum desempenho lançado.</div>')}`)}
+ function renderAssessments(){const all=moduleData('assessments');page('assessments',`${noAthletes()}${canWrite()?panel('Nova avaliação',`<form data-sf-form="assessment" class="sf-module-form-grid"><label>Atleta<select name="athleteId" required>${optionsAthletes()}</select></label>${field('Data','', 'date',dateNow(),'name="date" required')}${field('Altura (cm)','', 'number','','name="height" min="80" max="240" step="0.1"')}${field('Peso (kg)','', 'number','','name="weight" min="20" max="250" step="0.1"')}${field('Envergadura (cm)','', 'number','','name="wingspan" min="80" max="260" step="0.1"')}${field('Impulsão vertical (cm)','', 'number','','name="vertical" min="0" max="120" step="0.1"')}${field('Corrida 20 m (segundos)','', 'number','','name="sprint" min="1" max="30" step="0.01"')}${field('Agilidade (segundos)','', 'number','','name="agility" min="1" max="60" step="0.01"')}<label class="wide">Observações<textarea name="notes" maxlength="400" placeholder="Observações técnicas, sem diagnóstico médico."></textarea></label><div class="wide"><button class="sf-module-action">Salvar avaliação</button></div></form>`):''}${panel('Histórico de avaliações',all.length?all.slice().reverse().map(x=>{const parts=[];const add=(label,val,unit)=>{if(val!=null&&val!==''&&Number.isFinite(Number(val)))parts.push(`${label} ${esc(val)} ${unit}`)};add('Altura',x.height,'cm');add('Peso',x.weight,'kg');add('Envergadura',x.wingspan,'cm');add('Impulsão',x.vertical,'cm');add('20 m',x.sprint,'s');add('Agilidade',x.agility,'s');return `<div class="sf-module-row"><div><strong>${esc(athletes().find(a=>a.id===x.athleteId)?.name||'Atleta')} · ${esc(x.date)}</strong><small>${parts.join(' · ')||'Sem medidas registradas'}</small>${x.notes?`<small>Observações: ${esc(x.notes)}</small>`:''}</div>${canWrite()?`<button data-sf-action="delete-assessment" data-id="${esc(x.id)}" class="sf-module-danger">Excluir</button>`:''}</div>`}).join(''):'<div class="sf-module-empty">Nenhuma avaliação cadastrada.</div>')}<div class="sf-module-note">Registros para acompanhamento esportivo, não diagnóstico clínico. Para atletas menores de idade, obtenha autorização dos responsáveis e limite o acesso aos dados.</div>`)}
  function renderPlans(){const all=moduleData('plans');page('training-plans',`${canWrite()?panel('Criar plano de treinamento',`<form data-sf-form="plan" class="sf-module-form-grid">${field('Nome do plano','', 'text','','name="title" required placeholder="Ex.: Fundamentos de base"')}<label>Posição / grupo<select name="position"><option>Todas as posições</option><option>Armador</option><option>Ala-armador</option><option>Ala</option><option>Ala-pivô</option><option>Pivô</option></select></label><label>Objetivo<select name="goal"><option>Fundamentos</option><option>Arremesso</option><option>Drible e passe</option><option>Defesa</option><option>Preparação física</option><option>Tática coletiva</option></select></label>${field('Sessões por semana','', 'number','3','name="frequency" min="1" max="7" required')}<label class="wide">Exercícios da biblioteca<select name="drills" multiple size="5" data-sf-keep-native="1" data-no-custom-select>${[...exerciseSeed,...read('sf-exercises-custom',[]),...Object.entries(cloudState.exerciseNames).map(([id,name])=>({id,name}))].map(x=>`<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select></label><label class="wide">Rotina / sessões<textarea name="sessions" required maxlength="1400" placeholder="Descreva aquecimento, exercícios, séries e recuperação."></textarea></label><div class="wide"><button class="sf-module-action">Salvar plano</button></div></form>`):''}${panel('Planos cadastrados',all.length?all.slice().reverse().map(p=>`<article class="sf-plan-session"><div class="sf-module-row"><div><strong>${esc(p.title)}</strong><small>${esc(p.position)} · ${esc(p.goal)} · ${p.frequency} sessões/semana</small><small>Exercícios: ${(p.drills||[]).map(id=>[...exerciseSeed,...read('sf-exercises-custom',[]),...Object.entries(cloudState.exerciseNames).map(([id,name])=>({id,name}))].find(x=>x.id===id)?.name||'').filter(Boolean).map(esc).join(', ')||'Não vinculados'}</small></div>${canWrite()?`<button class="sf-module-danger" data-sf-action="delete-plan" data-id="${esc(p.id)}">Excluir</button>`:''}</div><p>${esc(p.sessions)}</p></article>`).join(''):'<div class="sf-module-empty">Nenhum plano criado. Cadastre rotinas específicas por posição e objetivo.</div>')}`)}
  function renderExercises(){
   const isAdmin=window.SF_AUTH_USER?.role==="admin";
@@ -619,18 +876,23 @@
   const categories=["Fundamentos","Drible","Passe","Finalização","Arremesso","Defesa","Preparação física","Tática"];
   page('exercises',`${panel('Biblioteca de exercícios',`<div class="sf-module-tools"><input id="sfExerciseSearch" type="search" placeholder="Buscar por nome, categoria ou instrução"><select id="sfExerciseCategory"><option value="">Todas as categorias</option>${categories.map(x=>`<option>${esc(x)}</option>`).join('')}</select></div><div id="sfExerciseList"><div class="sf-module-empty">Carregando biblioteca…</div></div>`)}${isAdmin?panel('Publicar material do Santa Força',`<form data-sf-form="exercise" class="sf-module-form-grid">${field('Nome do exercício','', 'text','','name="name" required maxlength="100"')}<label>Modalidade<select name="modality"><option>Basquete</option><option>Futsal</option><option>Vôlei</option><option>Preparação física</option><option>Multiesportivo</option></select></label><label>Categoria<select name="category">${categories.map(x=>`<option>${esc(x)}</option>`).join('')}</select></label>${field('Duração estimada','', 'text','10 min','name="duration" maxlength="40"')}<label>Posições ou grupos indicados<select name="positions"><option>Todas</option><option>Armador</option><option>Ala-armador</option><option>Ala</option><option>Ala-pivô</option><option>Pivô</option></select></label><label class="wide">Descrição e orientação<textarea name="description" required maxlength="1200" placeholder="Explique a organização e os pontos de atenção."></textarea></label><label class="wide">Vídeo demonstrativo (MP4, WEBM ou MOV · até 50 MB)<input type="file" name="videoFile" accept="video/mp4,video/webm,video/quicktime" capture="environment"></label><label class="wide">Ou link externo de vídeo (opcional)<input name="videoUrl" type="url" placeholder="https://..."></label><div class="wide"><button class="sf-module-action" type="submit">Publicar na biblioteca</button></div></form>`):''}<div class="sf-module-note">${isOnline?'Os atletas autenticados podem consultar os exercícios publicados. O envio e a edição são exclusivos do administrador.':'A biblioteca compartilhada aparece após conectar e sincronizar com o Supabase. Os exemplos locais abaixo são apenas demonstrativos.'}</div>`);
   const search=$('sfExerciseSearch'),cat=$('sfExerciseCategory'),box=$('sfExerciseList');
-  let items=[];
+  let items=[],exercisesTruncated=false;
   const draw=()=>{
     if(!box||!box.isConnected)return;
     const term=(search?.value||'').toLowerCase(),category=cat?.value||'';
     const filtered=items.filter(x=>(!category||x.category===category)&&[x.name,x.modality,x.category,x.description,x.positions].join(' ').toLowerCase().includes(term));
-    box.innerHTML=filtered.length?filtered.map(x=>`<article class="sf-module-row"><div class="sf-exercise-copy"><strong>${esc(x.name)}</strong><small>${esc(x.modality||'Modalidade não informada')} · ${esc(x.category)} · ${esc(x.duration||'Duração não informada')} · ${esc(x.positions||'Todas')}</small><p>${esc(x.description||'')}</p>${x.videoUrl?`<video controls playsinline preload="metadata" class="sf-exercise-video" src="${esc(x.videoUrl)}"></video>`:''}${x.externalUrl?`<a class="sf-doc-link" href="${esc(x.externalUrl)}" target="_blank" rel="noopener">Abrir vídeo externo ↗</a>`:''}${x.demo?'<small>Exemplo demonstrativo — não é orientação oficial cadastrada pela equipe.</small>':''}</div>${isAdmin&&!x.demo?`<button class="sf-module-danger" data-sf-action="delete-exercise" data-id="${esc(x.id)}" data-cloud="${x.cloud?'true':'false'}" data-video-path="${esc(x.videoPath||'')}">Excluir</button>`:''}</article>`).join(''):'<div class="sf-module-empty">Nenhum exercício publicado corresponde à busca.</div>';
+    box.innerHTML=(exercisesTruncated?'<div class="sf-module-note">Mostrando os exercícios mais recentes; há registros mais antigos na nuvem além do limite de leitura desta tela.</div>':'')+(filtered.length?filtered.map(x=>`<article class="sf-module-row"><div class="sf-exercise-copy"><strong>${esc(x.name)}</strong><small>${esc(x.modality||'Modalidade não informada')} · ${esc(x.category)} · ${esc(x.duration||'Duração não informada')} · ${esc(x.positions||'Todas')}</small><p>${esc(x.description||'')}</p>${x.videoUrl?`<video controls playsinline preload="metadata" class="sf-exercise-video" src="${esc(x.videoUrl)}"></video>`:''}${x.externalUrl?`<a class="sf-doc-link" href="${esc(x.externalUrl)}" target="_blank" rel="noopener">Abrir vídeo externo ↗</a>`:''}${x.demo?'<small>Exemplo demonstrativo — não é orientação oficial cadastrada pela equipe.</small>':''}</div>${isAdmin&&!x.demo?`<button class="sf-module-danger" data-sf-action="delete-exercise" data-id="${esc(x.id)}" data-cloud="${x.cloud?'true':'false'}" data-video-path="${esc(x.videoPath||'')}">Excluir</button>`:''}</article>`).join(''):'<div class="sf-module-empty">Nenhum exercício publicado corresponde à busca.</div>');
   };
   search?.addEventListener('input',draw);cat?.addEventListener('change',draw);
   if(isOnline){
-    window.SF_DATA.list('exercise_library',{order:{column:'created_at',ascending:false}}).then(async rows=>{
-      items=await Promise.all((rows||[]).filter(x=>x.is_published||isAdmin).map(async x=>({id:x.id,name:x.name,modality:x.modality||'',category:x.category,duration:x.duration,positions:x.positions,description:x.description,externalUrl:x.video_url||'',videoPath:x.video_path||'',videoUrl:x.video_path?await window.SF_DATA.createSignedUrl(x.video_path,3600).catch(()=>null):'',cloud:true})));
+    listAll('exercise_library',{order:{column:'created_at',ascending:false}}).then(async paged=>{
+      exercisesTruncated=paged.truncated;
+      items=await Promise.all((paged.rows||[]).filter(x=>x.is_published||isAdmin).map(async x=>({id:x.id,name:x.name,modality:x.modality||'',category:x.category,duration:x.duration,positions:x.positions,description:x.description,externalUrl:/^https:\/\//i.test(x.video_url||'')?x.video_url:'',videoPath:x.video_path||'',videoUrl:x.video_path?await window.SF_DATA.createSignedUrl(x.video_path,SIGNED_TTL_SECONDS).catch(()=>null):'',cloud:true})));
       draw();
+      // Vídeo assinado também vence em 1h: reabre a lista (re-assina)
+      // antes disso se a tela continuar aberta.
+      clearTimeout(window.__sfExerciseSignedTimer);
+      if(items.some(x=>x.videoPath)){window.__sfExerciseSignedTimer=setTimeout(()=>{if(document.getElementById('page-exercises')?.classList.contains('active'))renderExercises()},(SIGNED_TTL_SECONDS-300)*1000);window.__sfExerciseSignedTimer?.unref?.()}
     }).catch(err=>{if(box&&box.isConnected)box.innerHTML=`<div class="sf-module-empty">Não foi possível carregar a biblioteca compartilhada: ${esc(err.message||err)}</div>`});
   }else if(demoMode){
     items=[...exerciseSeed.map(x=>({...x,demo:true})),...read('sf-exercises-custom',[]).map(x=>({...x,demo:true}))];
@@ -683,7 +945,7 @@ function renderCompetitions(){const all=moduleData('competitions'),allGames=game
  }
  function compressImage(file){return new Promise((resolve,reject)=>{const r=new FileReader();r.onerror=reject;r.onload=()=>{const im=new Image();im.onerror=reject;im.onload=()=>{const scale=Math.min(1,1000/Math.max(im.width,im.height));const c=document.createElement('canvas');c.width=Math.round(im.width*scale);c.height=Math.round(im.height*scale);c.getContext('2d').drawImage(im,0,0,c.width,c.height);resolve(c.toDataURL('image/jpeg',.72))};im.src=r.result};r.readAsDataURL(file)})}
  function compressImageBlob(file){return new Promise((resolve,reject)=>{const r=new FileReader();r.onerror=reject;r.onload=()=>{const im=new Image();im.onerror=reject;im.onload=()=>{const scale=Math.min(1,1600/Math.max(im.width,im.height));const c=document.createElement('canvas');c.width=Math.round(im.width*scale);c.height=Math.round(im.height*scale);c.getContext('2d').drawImage(im,0,0,c.width,c.height);c.toBlob(b=>b?resolve(b):reject(new Error('Não foi possível comprimir a imagem.')),'image/jpeg',.8)};im.src=r.result};r.readAsDataURL(file)})}
- function renderGallery(){const all=moduleData('gallery');page('gallery',`${canWrite()?panel('Adicionar foto',`<label>Selecionar imagem<input id="sfGalleryFile" type="file" accept="image/*"></label><div class="sf-module-note">Foto comprimida e enviada ao armazenamento privado da nuvem, visível só para a equipe autenticada.</div>`):''}${canWrite()?panel('Adicionar vídeo',`<form data-sf-form="gallery-video" class="sf-module-form-grid">${field('Título do vídeo','', 'text','','name="title" required maxlength="70" placeholder="Ex.: Melhores momentos do jogo"')}<label class="wide">Link público do vídeo<input name="url" type="url" placeholder="https://youtu.be/..." required></label><div class="wide"><button class="sf-module-action">Adicionar vídeo</button></div></form><div class="sf-module-note">Use um link HTTPS de YouTube, Vimeo ou arquivo MP4 hospedado. O vídeo permanece no serviço de origem; o link fica salvo na nuvem.</div>`):''}${panel('Galeria da equipe',all.length?`<div class="sf-gallery-grid">${all.slice().reverse().map(x=>x.kind==='video'?`<div class="sf-gallery-item sf-gallery-video"><a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer"><span>▶</span><small>${esc(x.name)}</small></a>${canWrite()?`<button type="button" title="Excluir vídeo" data-sf-action="delete-gallery" data-id="${esc(x.id)}">×</button>`:''}</div>`:`<div class="sf-gallery-item">${x.signedUrl||x.data?`<img src="${esc(x.signedUrl||x.data)}" alt="${esc(x.name)}" loading="lazy">`:`<div class="sf-gallery-video" style="height:100%"><a><small>${esc(x.name)}<br>Sem conexão para abrir a foto da nuvem.</small></a></div>`}${canWrite()?`<button type="button" title="Excluir foto" data-sf-action="delete-gallery" data-id="${esc(x.id)}">×</button>`:''}</div>`).join('')}</div>`:'<div class="sf-module-empty">Nenhuma foto ou vídeo adicionado.</div>')}`);$('sfGalleryFile')?.addEventListener('change',async e=>{const f=e.target.files?.[0];e.target.value='';if(!f)return;if(!f.type.startsWith('image/')){notify('Selecione uma imagem.');return}if(f.size>10*1024*1024){notify('A imagem original deve ter até 10 MB.');return}try{
+ function renderGallery(){const all=moduleData('gallery');page('gallery',`${canWrite()?panel('Adicionar foto',`<label>Selecionar imagem<input id="sfGalleryFile" type="file" accept="image/*"></label><div class="sf-module-note">Foto comprimida e enviada ao armazenamento privado da nuvem, visível só para a equipe autenticada.</div>`):''}${canWrite()?panel('Adicionar vídeo',`<form data-sf-form="gallery-video" class="sf-module-form-grid">${field('Título do vídeo','', 'text','','name="title" required maxlength="70" placeholder="Ex.: Melhores momentos do jogo"')}<label class="wide">Link público do vídeo<input name="url" type="url" placeholder="https://youtu.be/..." required></label><div class="wide"><button class="sf-module-action">Adicionar vídeo</button></div></form><div class="sf-module-note">Use um link HTTPS de YouTube, Vimeo ou arquivo MP4 hospedado. O vídeo permanece no serviço de origem; o link fica salvo na nuvem.</div>`):''}${panel('Galeria da equipe',all.length?`<div class="sf-gallery-grid">${all.slice().reverse().map(x=>x.kind==='video'?`<div class="sf-gallery-item sf-gallery-video"><a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer"><span>▶</span><small>${esc(x.name)}</small></a>${canWrite()?`<button type="button" title="Excluir vídeo" data-sf-action="delete-gallery" data-id="${esc(x.id)}">×</button>`:''}</div>`:`<div class="sf-gallery-item">${x.signedUrl||x.data?`<img src="${esc(x.signedUrl||x.data)}" alt="${esc(x.name)}" loading="lazy">`:`<div class="sf-gallery-video" style="height:100%"><a><small>${esc(x.name)}<br>Sem conexão para abrir a foto da nuvem.</small></a></div>`}${canWrite()?`<button type="button" title="Excluir foto" data-sf-action="delete-gallery" data-id="${esc(x.id)}">×</button>`:''}</div>`).join('')}</div>`:'<div class="sf-module-empty">Nenhuma foto ou vídeo adicionado.</div>')}`);$('sfGalleryFile')?.addEventListener('change',async e=>{const f=e.target.files?.[0];e.target.value='';if(!f)return;if(!f.type.startsWith('image/')){notify('Selecione uma imagem.');return}if(f.size>10*1024*1024){notify('A imagem original deve ter até 10 MB.');return}if(moduleFileUploading){notify('Aguarde o envio anterior terminar; esta foto não foi enviada.');return}moduleFileUploading=true;e.target.disabled=true;try{
    if(isCloudUser()){
     requireCloudAdmin('enviar fotos');
     if(!navigator.onLine)throw new Error('Sem internet: a foto NÃO foi enviada. Tente de novo com conexão.');
@@ -694,16 +956,16 @@ function renderCompetitions(){const all=moduleData('competitions'),allGames=game
     try{
      const row={id:newUuid(),kind:'image',storage_path:up.path,external_url:null,file_name:up.fileName,mime_type:up.mimeType,file_size:up.fileSize,caption:f.name,uploaded_by:window.SF_AUTH_USER.id};
      await window.SF_DATA.upsert('team_media',row,'id');
-     const item={...MAP_FROM_CLOUD.gallery(row),signedUrl:await window.SF_DATA.createSignedUrl(up.path,3600).catch(()=>''),cloud:true};
-     if(item.signedUrl)cloudState.signed[item.id]=item.signedUrl;
+     const item={...MAP_FROM_CLOUD.gallery(row),signedUrl:await window.SF_DATA.createSignedUrl(up.path,SIGNED_TTL_SECONDS).catch(()=>''),cloud:true};
+     if(item.signedUrl)rememberSigned(item.id,up.path,item.signedUrl);
      setModuleData('gallery',[...moduleData('gallery'),item]);
      notify('Foto enviada para a galeria da nuvem.');renderGallery();
     }catch(err){await window.SF_DATA.removePrivate(up.path).catch(()=>{});throw err}
    }else{
     const data=await compressImage(f),next=read('sf-gallery',[]);next.push({id:uid(),name:f.name,data,kind:'image',createdAt:new Date().toISOString()});if(next.length>40)next.shift();if(write('sf-gallery',next)){notify('Foto adicionada à galeria (demonstração local).');renderGallery()}
    }
-  }catch(err){notify(err.message||'Não foi possível enviar a imagem. Nada foi dado como salvo.')}})}
- function renderDocuments(){const all=moduleData('documents');page('documents',`${canWrite()?panel('Adicionar documento',`<label>Selecionar arquivo<input id="sfDocumentFile" type="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv"></label><div class="sf-module-note">Limite por arquivo: 10 MB. Documento enviado ao armazenamento privado da nuvem, visível só para a equipe autenticada.</div>`):''}${panel('Arquivos salvos',all.length?all.slice().reverse().map(x=>`<div class="sf-module-row"><div><strong>${esc(x.name)}</strong><small>${((x.size||0)/1024).toFixed(1)} KB · ${esc(x.date)}${x.description?' · '+esc(x.description):''}</small>${x.signedUrl||x.data?`<a class="sf-doc-link" href="${esc(x.signedUrl||x.data)}" download="${esc(x.name)}" target="_blank" rel="noopener">Baixar documento ↗</a>`:'<small>Sem conexão para baixar o documento da nuvem.</small>'}</div>${canWrite()?`<button class="sf-module-danger" data-sf-action="delete-document" data-id="${esc(x.id)}">Excluir</button>`:''}</div>`).join(''):'<div class="sf-module-empty">Nenhum documento salvo.</div>')}`);$('sfDocumentFile')?.addEventListener('change',async e=>{const f=e.target.files?.[0];e.target.value='';if(!f)return;if(f.size>10*1024*1024){notify('Arquivo acima do limite de 10 MB.');return}try{
+  }catch(err){notify(err.message||'Não foi possível enviar a imagem. Nada foi dado como salvo.')}finally{moduleFileUploading=false;e.target.disabled=false}})}
+ function renderDocuments(){const all=moduleData('documents');page('documents',`${canWrite()?panel('Adicionar documento',`<label>Selecionar arquivo<input id="sfDocumentFile" type="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv"></label><div class="sf-module-note">Limite por arquivo: 10 MB. Documento enviado ao armazenamento privado da nuvem, visível só para a equipe autenticada.</div>`):''}${panel('Arquivos salvos',all.length?all.slice().reverse().map(x=>`<div class="sf-module-row"><div><strong>${esc(x.name)}</strong><small>${((x.size||0)/1024).toFixed(1)} KB · ${esc(x.date)}${x.description?' · '+esc(x.description):''}</small>${x.signedUrl||x.data?`<a class="sf-doc-link" href="${esc(x.signedUrl||x.data)}" download="${esc(x.name)}" target="_blank" rel="noopener">Baixar documento ↗</a>`:'<small>Sem conexão para baixar o documento da nuvem.</small>'}</div>${canWrite()?`<button class="sf-module-danger" data-sf-action="delete-document" data-id="${esc(x.id)}">Excluir</button>`:''}</div>`).join(''):'<div class="sf-module-empty">Nenhum documento salvo.</div>')}`);$('sfDocumentFile')?.addEventListener('change',async e=>{const f=e.target.files?.[0];e.target.value='';if(!f)return;if(f.size>10*1024*1024){notify('Arquivo acima do limite de 10 MB.');return}if(moduleFileUploading){notify('Aguarde o envio anterior terminar; este documento não foi enviado.');return}moduleFileUploading=true;e.target.disabled=true;try{
    if(isCloudUser()){
     requireCloudAdmin('enviar documentos');
     if(!navigator.onLine)throw new Error('Sem internet: o documento NÃO foi enviado. Tente de novo com conexão.');
@@ -715,8 +977,8 @@ function renderCompetitions(){const all=moduleData('competitions'),allGames=game
     try{
      const row={id:newUuid(),storage_path:up.path,file_name:up.fileName,mime_type:up.mimeType,file_size:up.fileSize,description:'',uploaded_by:window.SF_AUTH_USER.id};
      await window.SF_DATA.upsert('team_documents',row,'id');
-     const item={...MAP_FROM_CLOUD.documents({...row,created_at:new Date().toISOString()}),signedUrl:await window.SF_DATA.createSignedUrl(up.path,3600).catch(()=>''),cloud:true};
-     if(item.signedUrl)cloudState.signed[item.id]=item.signedUrl;
+     const item={...MAP_FROM_CLOUD.documents({...row,created_at:new Date().toISOString()}),signedUrl:await window.SF_DATA.createSignedUrl(up.path,SIGNED_TTL_SECONDS).catch(()=>''),cloud:true};
+     if(item.signedUrl)rememberSigned(item.id,up.path,item.signedUrl);
      setModuleData('documents',[...moduleData('documents'),item]);
      notify('Documento enviado para a nuvem.');renderDocuments();
     }catch(err){await window.SF_DATA.removePrivate(up.path).catch(()=>{});throw err}
@@ -726,7 +988,7 @@ function renderCompetitions(){const all=moduleData('competitions'),allGames=game
     const next=read('sf-documents',[]);next.push({id:uid(),name:f.name,type:f.type||'application/octet-stream',size:f.size,date:dateNow(),data});
     if(write('sf-documents',next)){notify('Documento salvo nesta demonstração local.');renderDocuments()}
    }
-  }catch(err){notify(err.message||'Não foi possível enviar o documento. Nada foi dado como salvo.')}})}
+  }catch(err){notify(err.message||'Não foi possível enviar o documento. Nada foi dado como salvo.')}finally{moduleFileUploading=false;e.target.disabled=false}})}
  function renderAssistant(){
   page('assistant',`${panel('Assistente esportivo Santa Força',`<p class="sf-module-note">Este assistente consulta apenas materiais e informações cadastrados oficialmente no aplicativo. Não substitui o treinador e não inventa instruções ou regras ausentes da biblioteca.</p><form data-sf-form="assistant" class="sf-module-form-grid"><label class="wide">Sua dúvida<input name="question" type="text" maxlength="500" required placeholder="Ex.: Como executar o passe em movimento?"></label><div class="wide"><button class="sf-module-action">Consultar conteúdo do projeto</button></div></form><div id="sfAssistantAnswer" class="sf-module-answer" aria-live="polite">Faça uma pergunta sobre exercícios, treinamentos ou próximos eventos.</div>`)}${panel('O que posso consultar',`<ul class="sf-module-list"><li>Exercícios e demonstrações publicados pela equipe.</li><li>Treinamentos cadastrados na agenda.</li><li>Amistosos, competições e eventos do calendário.</li><li>Regulamentos e orientações quando estiverem publicados no conteúdo oficial.</li></ul>`)}`);
 }
@@ -740,7 +1002,7 @@ async function answerAssistant(question){
   const events=games().filter(x=>x.date&&x.date>=dateNow()).sort((a,b)=>a.date.localeCompare(b.date));
   let exercises=[];
   if(online){
-    try{exercises=await window.SF_DATA.list('exercise_library',{order:{column:'created_at',ascending:false}})}catch(e){box.textContent='Não foi possível consultar a biblioteca compartilhada. Verifique a conexão com o Supabase.';return}
+    try{exercises=(await listAll('exercise_library',{order:{column:'created_at',ascending:false}})).rows}catch(e){box.textContent='Não foi possível consultar a biblioteca compartilhada. Verifique a conexão com o Supabase.';return}
   }
   if(/regra|regulamento|pontua|falta|tempo de jogo|arbitrag/.test(q)){
     box.textContent='Não encontrei um regulamento ou orientação oficial de regras publicado na base compartilhada do Santa Força. Para evitar uma regra incorreta, confirme com o treinador e publique o regulamento oficial para consulta no aplicativo.';
@@ -757,7 +1019,7 @@ async function answerAssistant(question){
     const parts=[];
     for(const x of matches){
       let media='';
-      if(x.video_path){try{media=await window.SF_DATA.createSignedUrl(x.video_path,3600)}catch{}}
+      if(x.video_path){try{media=await window.SF_DATA.createSignedUrl(x.video_path,SIGNED_TTL_SECONDS)}catch{}}
       parts.push(`${x.name} (${x.modality||'Modalidade não informada'} · ${x.category})\n${x.description||'Sem descrição cadastrada.'}\nDuração: ${x.duration||'não informada'} · Indicação: ${x.positions||'Todas'}${media?'\nVídeo demonstrativo disponível na biblioteca.':''}${x.video_url?'\nLink externo cadastrado.':''}`);
     }
     box.textContent=parts.join('\n\n')+'\n\nAs informações acima vêm dos registros publicados pelo Santa Força. Siga as orientações publicadas e as orientações presenciais da equipe.';
@@ -769,13 +1031,15 @@ async function answerAssistant(question){
   }
   box.textContent=online?'Não encontrei conteúdo oficial correspondente à pergunta. Consulte a biblioteca de exercícios ou peça à equipe que publique a orientação para que o assistente passe a reconhecê-la.':'A consulta de conteúdos oficiais depende da conexão com o Supabase. Entre na sua conta e tente novamente.';
 }
- function renderReminders(){const all=moduleData('reminders'),trainingOptions=(getCore().trainings||[]).map(t=>`<option>${esc(t.name)}</option>`).join('');page('reminders',`${canWrite()?panel('Criar lembrete',`<form data-sf-form="reminder" class="sf-module-form-grid">${field('Título do aviso','', 'text','','name="title" required placeholder="Ex.: Treino amanhã"')}<label>Tipo<select name="kind"><option>Treinamento</option><option>Partida</option><option>Convocação</option><option>Comunicado</option><option>Outro</option></select></label>${field('Data','', 'date',dateNow(),'name="date" required')}${field('Horário','', 'time','','name="time"')}<label>Atividade relacionada<select name="related"><option value="">Nenhuma</option>${trainingOptions}</select></label><label>Destino<select name="athleteId"><option value="">Toda a equipe</option>${athletes().map(a=>`<option value="${esc(a.id)}">Só ${esc(a.name)}</option>`).join('')}</select></label><label class="wide">Mensagem<textarea name="body" maxlength="300" placeholder="Informação que deve aparecer no lembrete"></textarea></label><div class="wide"><button class="sf-module-action">Salvar lembrete</button></div></form>`):''}${panel('Lembretes cadastrados',all.length?all.slice().sort((a,b)=>(a.date||'').localeCompare(b.date||'')).map(x=>`<div class="sf-module-row"><div><strong>${esc(x.title)}</strong><small>${esc(x.kind)} · ${esc(x.date)} ${esc(x.time||'')} · ${esc(x.body||x.related||'')}</small><small>${x.athleteId?'Para: '+esc(athletes().find(a=>a.id===x.athleteId)?.name||'atleta'):'Para toda a equipe'}${x.pending?' · aguardando sincronização':''}</small><small>${x.date<dateNow()?'Data passada':x.date===dateNow()?'Agendado para hoje':'Agendado'}</small></div>${canWrite()?`<button class="sf-module-danger" data-sf-action="delete-reminder" data-id="${esc(x.id)}">Excluir</button>`:''}</div>`).join(''):'<div class="sf-module-empty">Nenhum lembrete cadastrado.</div>')}<div class="sf-module-note">Lembretes salvos na nuvem: aparecem para a equipe (ou só para o atleta escolhido) e somem sozinhos 24 horas depois que o ADM manda. Notificação push em segundo plano ainda não existe — o aviso aparece dentro do app.</div>`)}
+ function renderReminders(){const all=moduleData('reminders'),trainingOptions=(getCore().trainings||[]).map(t=>`<option>${esc(t.name)}</option>`).join('');page('reminders',`${canWrite()?panel('Criar lembrete',`<form data-sf-form="reminder" class="sf-module-form-grid">${field('Título do aviso','', 'text','','name="title" required placeholder="Ex.: Treino amanhã"')}<label>Tipo<select name="kind"><option>Treinamento</option><option>Partida</option><option>Convocação</option><option>Comunicado</option><option>Outro</option></select></label>${field('Data','', 'date',dateNow(),'name="date" required')}${field('Horário','', 'time','','name="time"')}<label>Atividade relacionada<select name="related"><option value="">Nenhuma</option>${trainingOptions}</select></label><label>Destino<select name="athleteId"><option value="">Toda a equipe</option>${athletes().map(a=>`<option value="${esc(a.id)}">Só ${esc(a.name)}</option>`).join('')}</select></label><label class="wide">Mensagem<textarea name="body" maxlength="300" placeholder="Informação que deve aparecer no lembrete"></textarea></label><div class="wide"><small>Lembrete dura 24 horas a partir do envio e depois some sozinho: agende para dentro das próximas 24 horas.</small></div><div class="wide"><button class="sf-module-action">Salvar lembrete</button></div></form>`):''}${panel('Lembretes cadastrados',all.length?all.slice().sort((a,b)=>(a.date||'').localeCompare(b.date||'')).map(x=>`<div class="sf-module-row"><div><strong>${esc(x.title)}</strong><small>${esc(x.kind)} · ${esc(x.date)} ${esc(x.time||'')} · ${esc(x.body||x.related||'')}</small><small>${x.athleteId?'Para: '+esc(athletes().find(a=>a.id===x.athleteId)?.name||'atleta'):'Para toda a equipe'}${x.pending?' · aguardando sincronização':''}</small><small>${x.date<dateNow()?'Data passada':x.date===dateNow()?'Agendado para hoje':'Agendado'}${x.createdAt?` · some em ${new Date(Date.parse(x.createdAt)+REMINDER_TTL_MS).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})}`:''}</small></div>${canWrite()?`<button class="sf-module-danger" data-sf-action="delete-reminder" data-id="${esc(x.id)}">Excluir</button>`:''}</div>`).join(''):'<div class="sf-module-empty">Nenhum lembrete cadastrado.</div>')}<div class="sf-module-note">Lembretes salvos na nuvem: aparecem para a equipe (ou só para o atleta escolhido) e somem sozinhos 24 horas depois que o ADM manda. Notificação push em segundo plano ainda não existe — o aviso aparece dentro do app.</div>`)}
  function render(id){switch(id){case'sports-hub':renderHub();break;case'performance':renderPerformance();break;case'assessments':renderAssessments();break;case'training-plans':renderPlans();break;case'exercises':renderExercises();break;case'lineup':renderLineup();break;case'live-score':renderLiveScore();break;case'competitions':renderCompetitions();break;case'gallery':renderGallery();break;case'documents':renderDocuments();break;case'assistant':renderAssistant();break;case'reminders':renderReminders();break}}
  // ---- Gravações dos módulos -----------------------------------------
  async function addModuleRecord(name,row,label,renderFn){
   const where=await cloudUpsert(name,row,label);
   const item={...MAP_FROM_CLOUD[name](row),pending:where==='queued'};
+  if(name==='reminders'&&!item.createdAt)item.createdAt=new Date().toISOString(); // sem isso sumia na hora
   setModuleData(name,[...moduleData(name).filter(x=>x.id!==item.id),item]);
+  if(name==='reminders')publishReminders();
   notify(savedMessage(where,label));renderFn();
   return where;
  }
@@ -783,20 +1047,44 @@ async function answerAssistant(question){
   const item=moduleData(name).find(x=>x.id===id);
   if(isCloudUser()){
    requireCloudAdmin(`excluir ${label}`);
-   if((name==='gallery'||name==='documents')&&item?.storagePath){
-    if(!navigator.onLine)throw new Error('Sem internet: o arquivo da nuvem não foi excluído. Tente de novo com conexão.');
-    await window.SF_DATA.removePrivate(item.storagePath);
-   }
+   const storagePath=(name==='gallery'||name==='documents')?item?.storagePath:'';
+   // Registro PRIMEIRO, arquivo depois: apagar o arquivo antes deixava o
+   // registro apontando para um arquivo inexistente se a exclusão do
+   // registro falhasse ou ficasse pendente. Se o registro só entrar na
+   // fila (sem internet), a limpeza do arquivo entra na fila DEPOIS dele
+   // (removeFile), na mesma ordem; arquivo órfão é o pior caso, nunca
+   // registro quebrado.
    const where=await cloudRemove(name,id,label);
-   setModuleData(name,moduleData(name).filter(x=>x.id!==id));
+   delete cloudState.signed[id];setModuleData(name,moduleData(name).filter(x=>x.id!==id));
    notify(where==='queued'?`${label} será excluído da nuvem quando a conexão voltar (pendente).`:`${label} excluído da nuvem.`);
+   delete cloudState.signed[id];
+   if(storagePath&&where==='queued'){
+    queuePending({op:'removeFile',path:storagePath,label:`arquivo de ${label}`});
+    notify(`${label} será excluído da nuvem quando a conexão voltar (pendente); o arquivo só é apagado depois do registro.`);
+   }else if(storagePath){
+    try{
+     await window.SF_DATA.removePrivate(storagePath);
+     notify(`${label} excluído da nuvem.`);
+    }catch(e){
+     queuePending({op:'removeFile',path:storagePath,label:`arquivo de ${label}`});
+     notify(`${label} excluído da nuvem; o arquivo ainda não pôde ser removido e a limpeza ficou pendente de sincronização. (${e.message||e})`);
+    }
+   }else{
+    notify(where==='queued'?`${label} será excluído da nuvem quando a conexão voltar (pendente).`:`${label} excluído da nuvem.`);
+   }
   }else{
    write(MODULES[name].key,read(MODULES[name].key,[]).filter(x=>x.id!==id));
    notify(`${label} excluído desta demonstração local.`);
   }
+  if(name==='reminders')publishReminders();
   renderFn();
  }
  async function startLive(v){
+  if(liveTransition){notify('Aguarde a operação do placar em andamento terminar.');return}
+  liveTransition=true;
+  try{await scoreChain.catch(()=>{});await startLiveInner(v)}finally{liveTransition=false}
+ }
+ async function startLiveInner(v){
   const game=games().find(g=>g.id===v.gameId);
   if(!game){notify('Selecione um evento cadastrado no calendário.');return}
   if(!isCloudUser()){
@@ -805,6 +1093,10 @@ async function answerAssistant(question){
    notify('Placar iniciado nesta demonstração local.');renderLiveScore();return;
   }
   requireCloudAdmin('iniciar o placar');
+  // Sincroniza o que der antes de decidir: ponto/espelho pendente deste
+  // jogo precisa entrar na conta (ou ser descartado abaixo), nunca
+  // somar depois por cima da nova base.
+  await flushPending();
   await mergeGamesExtra();
   const extra=cloudState.gameExtra[game.id]||{};
   if(extra.status==='Ao vivo'){
@@ -812,7 +1104,26 @@ async function answerAssistant(question){
    setLiveMatch({gameId:game.id,opponent:game.opponent,place:game.place||'',date:game.date,period:extra.current_period||v.period,competitionId:extra.competition_id||'',home:score.home,away:score.away,baseHome:score.baseHome,baseAway:score.baseAway,pending:score.pending>0});
    notify('Placar ao vivo retomado da nuvem.');renderLiveScore();return;
   }
-  const baseHome=game.us==null?null:Number(game.us),baseAway=game.them==null?null:Number(game.them);
+  const wasFinished=extra.status==='Encerrada'||game.status==='Encerrada';
+  const hadLiveBase=extra.live_base_home!=null||extra.live_base_away!=null||game.liveBaseHome!=null||game.liveBaseAway!=null;
+  const pending=pendingLiveOps(game.id);
+  if(pending.length&&!navigator.onLine)
+   throw new Error('Há gravações pendentes deste jogo neste aparelho. Conecte na internet para conferir antes de iniciar o placar; nada foi alterado.');
+  if(!navigator.onLine&&(wasFinished||hadLiveBase))
+   throw new Error('Sem internet: reiniciar o placar de um jogo encerrado exige limpar antes os pontos antigos na nuvem, para não duplicar. Conecte e tente de novo; nada foi alterado.');
+  // Pendente que não sincronizou (ex.: travado atrás de uma gravação
+  // recusada) é de uma sessão anterior já encerrada/cancelada: descarta
+  // para não somar por cima da nova base nem ressuscitar o jogo depois.
+  const discarded=pending.length?discardPendingLiveOps(game.id):0;
+  const baseHome=extra.home_score!=null?Number(extra.home_score):(game.us==null?null:Number(game.us));
+  const baseAway=extra.away_score!=null?Number(extra.away_score):(game.them==null?null:Number(game.them));
+  if(navigator.onLine){
+   // Limpa os pontos da sessão anterior ANTES de gravar a base: o
+   // placar é base + soma dos eventos, então base = resultado final
+   // com os eventos antigos ainda lá dobrava os pontos ao reiniciar
+   // um jogo encerrado. Se esta limpeza falhar, nada foi alterado.
+   await window.SF_DATA.removeWhere('game_score_events',{game_id:game.id});
+  }
   const changes={status:'Ao vivo',current_period:v.period,live_base_home:baseHome,live_base_away:baseAway,home_score:baseHome||0,away_score:baseAway||0};
   let queued=false;
   try{await window.SF_DATA.update('games',game.id,changes)}
@@ -822,10 +1133,21 @@ async function answerAssistant(question){
   }
   cloudState.gameExtra[game.id]={...extra,...changes,competition_id:extra.competition_id||null};
   setLiveMatch({gameId:game.id,opponent:game.opponent,place:game.place||'',date:game.date,period:v.period,competitionId:extra.competition_id||game.competitionId||'',home:baseHome||0,away:baseAway||0,baseHome,baseAway,pending:queued,startedAt:new Date().toISOString()});
-  notify(queued?'Placar iniciado SEM internet: pendente de sincronização.':'Placar ao vivo iniciado na nuvem — os pontos chegam em tempo real à equipe.');
+  const discardedNote=discarded?` ${discarded} gravação(ões) pendente(s) da sessão anterior foi(ram) descartada(s) para não duplicar pontos.`:'';
+  notify((queued?'Placar iniciado SEM internet: pendente de sincronização.'
+   :wasFinished?`Placar reiniciado a partir do resultado anterior (${baseHome||0} × ${baseAway||0}), sem duplicar os pontos já registrados.`
+   :'Placar ao vivo iniciado na nuvem — os pontos chegam em tempo real à equipe.')+discardedNote);
   renderLiveScore();
  }
- async function scoreLive(side,points){
+ function scoreLive(side,points){
+  if(liveTransition){notify('Placar em transição (iniciando, finalizando ou cancelando): ponto NÃO registrado. Aguarde e toque de novo.');return Promise.resolve()}
+  // Toques rápidos em sequência: cada ponto espera o anterior gravar,
+  // para o segundo não ler o placar velho e sobrescrever o primeiro.
+  const run=()=>scoreLiveInner(side,points);
+  scoreChain=scoreChain.then(run,run);
+  return scoreChain;
+ }
+ async function scoreLiveInner(side,points){
   const m=currentLiveMatch();if(!m)return;
   const next=Math.max(0,Math.min(300,(Number(m[side])||0)+points));
   if(next===(Number(m[side])||0)){notify('Placar já está no limite para essa correção.');return}
@@ -833,6 +1155,7 @@ async function answerAssistant(question){
    setLiveMatch({...m,[side]:next});renderLiveScore();return;
   }
   requireCloudAdmin('atualizar o placar');
+  if(!navigator.onLine)ensureQueueCapacity(2); // ponto + espelho do placar
   const row={id:newUuid(),game_id:m.gameId,side,points,period:m.period||'',recorded_by:window.SF_AUTH_USER.id};
   let queued=false;
   try{await window.SF_DATA.upsert('game_score_events',row,'id')}
@@ -845,12 +1168,17 @@ async function answerAssistant(question){
   // Espelha o placar atual no evento (best effort; a soma dos eventos
   // continua sendo a fonte oficial ao reabrir/recarregar).
   const mirror={home_score:updated.home,away_score:updated.away,current_period:updated.period||'',status:'Ao vivo'};
-  if(queued)queuePending({op:'update',table:'games',id:m.gameId,changes:mirror,label:'placar no evento'});
+  if(queued){try{queuePending({op:'update',table:'games',id:m.gameId,changes:mirror,label:'placar no evento'})}catch(e){notify(`Ponto guardado na fila, mas o espelho do placar não coube: ${e.message}`)}}
   else window.SF_DATA.update('games',m.gameId,mirror).catch(e=>console.warn('Santa Força: espelho do placar',e));
   if(queued)notify('Ponto guardado neste aparelho SEM internet — pendente de sincronização.');
   renderLiveScore();
  }
  async function finishLive(){
+  if(liveTransition){notify('Aguarde a operação do placar em andamento terminar.');return}
+  liveTransition=true;
+  try{await scoreChain.catch(()=>{});await finishLiveInner()}finally{liveTransition=false}
+ }
+ async function finishLiveInner(){
   const m=currentLiveMatch();if(!m)return;
   if(!isCloudUser()){
    if(!games().some(g=>g.id===m.gameId)){notify('O evento vinculado não está mais no calendário; placar mantido.');return}
@@ -863,39 +1191,92 @@ async function answerAssistant(question){
   await flushPending();
   if(pendingQueue().some(op=>op.table==='game_score_events'&&op.row?.game_id===m.gameId))
    throw new Error('Ainda há pontos pendentes de sincronização; o placar foi mantido. Tente finalizar de novo em instantes.');
+  if(failedQueue().some(op=>op.table==='game_score_events'&&op.row?.game_id===m.gameId))
+   throw new Error('Há ponto(s) recusado(s) pelo servidor neste placar; o placar foi mantido. Reenvie ou descarte a falha na área de módulos antes de finalizar.');
+  // Ponto ou início ainda pendente: o resultado oficial na nuvem ainda
+  // não inclui essa gravação, então não finaliza (placar mantido).
+  // Espelho pendente é redundante (status 'Ao vivo' + placar): descarta,
+  // senão a fila o aplicaria depois do 'Encerrada' e ressuscitaria o
+  // jogo para "Ao vivo".
+  const pending=pendingLiveOps(m.gameId);
+  if(pending.some(x=>x.kind==='event'||x.kind==='start'))
+   throw new Error('Ainda há gravações do placar pendentes de sincronização; o placar foi mantido. Tente finalizar de novo em instantes.');
+  const discardedMirror=discardPendingLiveOps(m.gameId,['mirror']);
   await mergeGamesExtra();
   const score=await fetchLiveScore(m.gameId);
   await window.SF_DATA.update('games',m.gameId,{home_score:score.home,away_score:score.away,status:'Encerrada',current_period:m.period||''});
+  if(cloudState.gameExtra[m.gameId])Object.assign(cloudState.gameExtra[m.gameId],{home_score:score.home,away_score:score.away,status:'Encerrada',current_period:m.period||''});
   const g=(window.SF_APP_DATA?.games||[]).find(x=>x.id===m.gameId);
   if(g){g.us=score.home;g.them=score.away;g.status='Encerrada'}
   setLiveMatch(null);
-  notify(`Partida finalizada na nuvem: Santa Força ${score.home} × ${score.away} ${m.opponent}.`);
+  notify(`Partida finalizada na nuvem: Santa Força ${score.home} × ${score.away} ${m.opponent}.${discardedMirror?' O espelho pendente do placar foi descartado para não reabrir o jogo.':''}`);
   renderLiveScore();window.sfEnhancements?.renderGames?.();
   window.SF_CLOUD_APP?.reload?.();
  }
  async function cancelLive(){
+  if(liveTransition){notify('Aguarde a operação do placar em andamento terminar.');return}
+  liveTransition=true;
+  try{await scoreChain.catch(()=>{});await cancelLiveInner()}finally{liveTransition=false}
+ }
+ async function cancelLiveInner(){
   const m=currentLiveMatch();if(!m)return;
   if(!(await askConfirm('Cancelar e descartar o placar atual? Os pontos ao vivo serão apagados e o evento volta ao placar anterior.')))return;
   if(!isCloudUser()){setLiveMatch(null);renderLiveScore();return}
   requireCloudAdmin('cancelar o placar');
   if(!navigator.onLine)throw new Error('Sem internet: o placar ao vivo foi mantido na nuvem. Cancele com conexão.');
+  // Sincroniza o que der e descarta TODAS as gravações pendentes deste
+  // jogo (pontos, início e espelho): sem isso a fila aplicava ponto +
+  // espelho 'Ao vivo' depois do cancelamento e ressuscitava o jogo.
+  await flushPending();
+  const discarded=discardPendingLiveOps(m.gameId);
   await window.SF_DATA.removeWhere('game_score_events',{game_id:m.gameId});
   await window.SF_DATA.update('games',m.gameId,{status:'Agendada',current_period:'',home_score:m.baseHome??null,away_score:m.baseAway??null,live_base_home:null,live_base_away:null});
+  if(cloudState.gameExtra[m.gameId])Object.assign(cloudState.gameExtra[m.gameId],{status:'Agendada',current_period:'',home_score:m.baseHome??null,away_score:m.baseAway??null,live_base_home:null,live_base_away:null});
   const g=(window.SF_APP_DATA?.games||[]).find(x=>x.id===m.gameId);
-  if(g){g.us=m.baseHome??null;g.them=m.baseAway??null;g.status='Agendada'}
-  setLiveMatch(null);notify('Placar ao vivo cancelado na nuvem; evento restaurado.');renderLiveScore();
+  if(g){g.us=m.baseHome??null;g.them=m.baseAway??null;g.status='Agendada';g.period='';g.liveBaseHome=null;g.liveBaseAway=null}
+  setLiveMatch(null);
+  notify(`Placar ao vivo cancelado na nuvem; evento restaurado.${discarded?` ${discarded} gravação(ões) pendente(s) deste jogo foi(ram) descartada(s).`:''}`);
+  renderLiveScore();
   window.SF_CLOUD_APP?.reload?.();
  }
  async function actions(action,b){
   const id=b.dataset.id;
+  // Duplo toque não repete a ação (excluir/finalizar/cancelar/migrar).
+  // Botões de ponto ficam de fora: toques em sequência são pontos
+  // legítimos e já são serializados pela fila do placar.
+  const guardButton=!action.startsWith('score-');
+  if(guardButton){if(b.disabled)return;b.disabled=true}
   try{
    switch(action){
     case'sync-pending':{const r=await flushPending();await loadModulesCloud();if(!r.done&&r.left)notify('Ainda há gravações pendentes; confira a conexão e tente de novo.');renderHub();break}
     case'migrate-legacy':await migrateLegacy();renderHub();break;
+    case'discard-failed':{const failed=failedQueue();const op=failed.find(x=>(x.qid||opIdentity(x))===id);
+     if(op&&await askConfirm(`Descartar definitivamente a gravação recusada (${op.label||op.table})? Ela NÃO está na nuvem e não será enviada.`)){
+      if(saveFailed(failed.filter(x=>x!==op)))notify('Gravação recusada descartada.');
+      const active=document.querySelector('.sf-module-page.active');
+      if(active)render(active.id.replace('page-',''));else renderHub();
+     }break}
+    case'retry-failed':{const failed=failedQueue();const op=failed.find(x=>(x.qid||opIdentity(x))===id);
+     if(op){const{error,errorCode,failedAt,...rest}=op;
+      queuePending(rest); // se a fila estiver cheia, lança e a falha fica onde está
+      saveFailed(failed.filter(x=>x!==op));
+      await flushPending();await loadModulesCloud();
+      const active=document.querySelector('.sf-module-page.active');
+      if(active)render(active.id.replace('page-',''));else renderHub();
+     }break}
     case'delete-stat':if(await askConfirm('Excluir este lançamento estatístico?'))await deleteModuleRecord('stats',id,'Lançamento estatístico',renderPerformance);break;
     case'delete-assessment':if(await askConfirm('Excluir esta avaliação?'))await deleteModuleRecord('assessments',id,'Avaliação',renderAssessments);break;
     case'delete-plan':if(await askConfirm('Excluir este plano?'))await deleteModuleRecord('plans',id,'Plano',renderPlans);break;
-    case'delete-exercise':if(await askConfirm('Excluir este exercício?')){if(b.dataset.cloud==='true'&&window.SF_CLOUD_READY&&window.SF_DATA){if(b.dataset.videoPath)await window.SF_DATA.removePrivate(b.dataset.videoPath);await window.SF_DATA.remove('exercise_library',id);notify('Exercício removido da biblioteca compartilhada.');renderExercises()}else{write('sf-exercises-custom',read('sf-exercises-custom',[]).filter(x=>x.id!==id));renderExercises()}}break;
+    case'delete-exercise':if(await askConfirm('Excluir este exercício?')){if(b.dataset.cloud==='true'&&window.SF_CLOUD_READY&&window.SF_DATA){
+     // Registro PRIMEIRO, vídeo depois: se a exclusão do registro
+     // falhar, o exercício continua apontando para um vídeo existente.
+     await window.SF_DATA.remove('exercise_library',id);
+     if(b.dataset.videoPath){
+      try{await window.SF_DATA.removePrivate(b.dataset.videoPath);notify('Exercício removido da biblioteca compartilhada.')}
+      catch(e){queuePending({op:'removeFile',path:b.dataset.videoPath,label:'vídeo do exercício'});notify(`Exercício excluído da biblioteca; o vídeo ainda não pôde ser removido e a limpeza ficou pendente de sincronização. (${e.message||e})`)}
+     }else notify('Exercício removido da biblioteca compartilhada.');
+     renderExercises();
+    }else{write('sf-exercises-custom',read('sf-exercises-custom',[]).filter(x=>x.id!==id));renderExercises()}}break;
     case'delete-lineup':if(await askConfirm('Excluir esta escalação?')){if(b.dataset.cloud==='true'&&window.SF_CLOUD_READY&&window.SF_DATA){await window.SF_DATA.remove('team_lineups',id);notify('Escalação removida.');renderLineup()}else{write('sf-lineups',read('sf-lineups',[]).filter(x=>x.id!==id));renderLineup()}}break;
     case'delete-gallery':if(await askConfirm('Excluir este item da galeria?'))await deleteModuleRecord('gallery',id,'Item da galeria',renderGallery);break;
     case'delete-document':if(await askConfirm('Excluir este documento?'))await deleteModuleRecord('documents',id,'Documento',renderDocuments);break;
@@ -908,15 +1289,28 @@ async function answerAssistant(question){
     case'ask-assistant':{const kind=b.dataset.query,box=$('sfAssistantAnswer');if(!box)return;const a=athletes(),tr=getCore().trainings||[],st=moduleData('stats'),ass=moduleData('assessments'),g=games(),att=getCore().attendance||{};let p=0,f=0;Object.values(att).forEach(r=>Object.values(r||{}).forEach(v=>{if(v==='presente')p++;if(v==='ausente')f++}));const rate=p+f?Math.round(p/(p+f)*100)+'%':'sem dados';const data={overview:`Resumo do Santa Força\nAtletas: ${a.length}\nTreinamentos: ${tr.length}\nPartidas: ${g.length}\nRegistros estatísticos: ${st.length}\nAvaliações: ${ass.length}.`,attendance:`Presenças: ${p}\nAusências: ${f}\nFrequência calculada: ${rate}.`,training:`Treinamentos cadastrados: ${tr.length}\nPlanos personalizados: ${moduleData('plans').length}.\nPlaneje fundamentos, aplicação coletiva e recuperação na semana.`,players:`Atletas ativos: ${a.length}\nAtletas com estatísticas registradas: ${new Set(st.map(x=>x.athleteId)).size}\nAvaliações registradas: ${ass.length}.`};box.textContent=data[kind]||data.overview;break}
    }
   }catch(e){notify(e.message||'Não foi possível concluir a ação. Nada foi dado como salvo.')}
+  finally{if(guardButton)b.disabled=false}
  }
  async function forms(kind,form){
+  // Duplo toque no enviar não duplica o registro: o formulário fica
+  // travado (botões desabilitados) até a gravação terminar, com erro
+  // ou sucesso. A trava é por formulário, então outro módulo continua
+  // utilizável, e é liberada no finally para corrigir e reenviar.
+  if(form.dataset?.sfSubmitting==='1')return;
+  if(form.dataset)form.dataset.sfSubmitting='1';
+  const submitButtons=form.querySelectorAll?[...form.querySelectorAll('button')]:[];
+  submitButtons.forEach(btn=>{btn.disabled=true});
   const fd=new FormData(form),v=Object.fromEntries(fd.entries());
   try{
    switch(kind){
     case'stats':{
      if(!v.athleteId){notify('Selecione um atleta.');return}
-     if(!v.date){notify('Informe a data da partida.');return}
-     const nums=['pts','ast','reb','stl','blk','fouls','fgm','fga','tpm','tpa'];nums.forEach(k=>v[k]=Number(v[k]||0));
+     if(!v.date||isNaN(Date.parse(v.date))){notify('Informe uma data válida da partida.');return}
+     if(v.date>dateNow()){notify('A data da partida não pode ser futura para lançar estatísticas. Nada foi salvo.');return}
+     const caps={pts:200,ast:100,reb:100,stl:50,blk:50,fouls:10,fgm:100,fga:150,tpm:50,tpa:80};
+     const nums=Object.keys(caps);
+     for(const k of nums){const raw=String(v[k]??'').trim();v[k]=raw===''?0:Number(raw);
+      if(!Number.isFinite(v[k])||v[k]<0||v[k]>caps[k]||!Number.isInteger(v[k])){notify(`Confira o campo ${k}: use um número inteiro entre 0 e ${caps[k]}. Nada foi salvo.`);return}}
      if(v.fgm>v.fga||v.tpm>v.tpa||v.tpm>v.fgm||v.tpa>v.fga){notify('Confira os arremessos: convertidos não superam tentativas, e cestas de 3 fazem parte do total.');return}
      if(isCloudUser()){
       requireCloudAdmin('lançar estatísticas');
@@ -929,8 +1323,13 @@ async function answerAssistant(question){
      break}
     case'assessment':{
      if(!v.athleteId){notify('Selecione um atleta.');return}
-     if(!v.date){notify('Informe a data da avaliação.');return}
-     ['height','weight','wingspan','vertical','sprint','agility'].forEach(k=>v[k]=v[k]?Number(v[k]):null);
+     if(!v.date||isNaN(Date.parse(v.date))){notify('Informe uma data válida da avaliação.');return}
+     if(v.date>dateNow()){notify('A data da avaliação não pode ser futura. Nada foi salvo.');return}
+     const ranges={height:[80,240,'altura (cm)'],weight:[20,250,'peso (kg)'],wingspan:[80,260,'envergadura (cm)'],vertical:[0,120,'impulsão vertical (cm)'],sprint:[1,30,'corrida de 20 m (s)'],agility:[1,60,'agilidade (s)']};
+     for(const k of Object.keys(ranges)){const raw=String(v[k]??'').trim();v[k]=raw===''?null:Number(raw);
+      const[min,max,label]=ranges[k];
+      if(v[k]!=null&&(!Number.isFinite(v[k])||v[k]<min||v[k]>max)){notify(`Confira ${label}: valor entre ${min} e ${max}. Nada foi salvo.`);return}}
+     if(Object.keys(ranges).every(k=>v[k]==null)&&!String(v.notes||'').trim()){notify('Avaliação vazia: informe ao menos uma medida ou uma observação. Nada foi salvo.');return}
      if(isCloudUser()){
       requireCloudAdmin('lançar avaliações');
       if(!isUuid(v.athleteId))throw new Error('Este atleta ainda não tem ficha na nuvem; aguarde a sincronização. Nada foi salvo.');
@@ -951,10 +1350,38 @@ async function answerAssistant(question){
      }
      break}
     case'exercise':{
-     if(window.SF_CLOUD_READY&&window.SF_AUTH_USER?.role==='admin'&&window.SF_DATA){let uploaded=null;const file=fd.get('videoFile');if(file&&file.size){uploaded=await window.SF_DATA.uploadPrivate(file,'exercise-videos')}if(v.videoUrl){let url;try{url=new URL(v.videoUrl)}catch{throw new Error('Informe um link externo válido.')}if(!['https:','http:'].includes(url.protocol))throw new Error('O link externo deve usar HTTPS ou HTTP.')}await window.SF_DATA.insert('exercise_library',{name:v.name.trim(),modality:v.modality||'Basquete',category:v.category,duration:v.duration||'',positions:v.positions||'Todas',description:v.description.trim(),video_path:uploaded?.path||null,video_url:v.videoUrl||null,is_published:true});notify('Exercício publicado na biblioteca compartilhada.');renderExercises();form.reset();return}
+     // Valida TUDO antes de subir arquivo: link inválido/tamanho/tipo
+     // não podem deixar arquivo órfão no bucket.
+     const exName=String(v.name||'').trim(),exDesc=String(v.description||'').trim();
+     if(!exName){notify('Informe o nome do exercício. Nada foi salvo.');return}
+     if(!exDesc){notify('Informe a descrição do exercício. Nada foi salvo.');return}
+     let exUrl='';
+     if(String(v.videoUrl||'').trim()){let url;try{url=new URL(String(v.videoUrl).trim())}catch{throw new Error('Informe um link externo válido. Nada foi salvo.')}
+      if(url.protocol!=='https:')throw new Error('O link externo deve usar HTTPS. Nada foi salvo.');
+      exUrl=url.href}
+     const exFile=fd.get('videoFile');
+     if(exFile&&exFile.size){
+      if(exFile.size>50*1024*1024)throw new Error('O vídeo deve ter até 50 MB. Nada foi enviado.');
+      const okType=['video/mp4','video/webm','video/quicktime'].includes(exFile.type)||/\.(mp4|webm|mov)$/i.test(exFile.name||'');
+      if(!okType)throw new Error('Use vídeo MP4, WEBM ou MOV. Nada foi enviado.');
+     }
+     if(window.SF_CLOUD_READY&&window.SF_AUTH_USER?.role==='admin'&&window.SF_DATA){
+      let uploaded=null;
+      if(exFile&&exFile.size)uploaded=await window.SF_DATA.uploadPrivate(exFile,'exercise-videos');
+      try{
+       await window.SF_DATA.insert('exercise_library',{name:exName,modality:v.modality||'Basquete',category:v.category,duration:v.duration||'',positions:v.positions||'Todas',description:exDesc,video_path:uploaded?.path||null,video_url:exUrl||null,is_published:true});
+      }catch(err){
+       // Insert falhou: remove o arquivo recém-enviado (sem órfão).
+       if(uploaded?.path){
+        try{await window.SF_DATA.removePrivate(uploaded.path)}
+        catch{throw new Error(`Não foi possível publicar (${err.message||err}) e o vídeo enviado não pôde ser removido do armazenamento; avise o administrador para limpar o arquivo ${uploaded.path}.`)}
+       }
+       throw err;
+      }
+      notify('Exercício publicado na biblioteca compartilhada.');renderExercises();form.reset();return}
      if(window.SF_AUTH_USER&&!window.SF_AUTH_USER.demo)throw new Error('Aguarde a conexão com o Supabase para publicar.');
-     if(fd.get('videoFile')?.size)throw new Error('O envio compartilhado de vídeos exige conexão com o Supabase.');
-     if(v.videoUrl&&!/^https?:\/\//i.test(v.videoUrl))throw new Error('O link do vídeo deve começar com https:// ou http://.');
+     if(exFile?.size)throw new Error('O envio compartilhado de vídeos exige conexão com o Supabase.');
+     v.videoUrl=exUrl;
      const all=read('sf-exercises-custom',[]);all.push({id:uid(),name:v.name,modality:v.modality||'Basquete',category:v.category,duration:v.duration,positions:v.positions,description:v.description,externalUrl:v.videoUrl||'',seed:false});
      if(write('sf-exercises-custom',all)){notify('Exercício salvo apenas nesta demonstração local.');renderExercises()}
      break}
@@ -1011,6 +1438,7 @@ async function answerAssistant(question){
     case'reminder':{
      if(!String(v.title||'').trim()){notify('Informe o título do lembrete.');return}
      if(!v.date){notify('Informe a data do lembrete.');return}
+     const reminderError=validateReminderWhen(v);if(reminderError){notify(reminderError);return}
      if(isCloudUser()){
       requireCloudAdmin('criar lembretes');
       const when=new Date(`${v.date}T${v.time||'09:00'}:00`);
@@ -1018,7 +1446,7 @@ async function answerAssistant(question){
       await addModuleRecord('reminders',{id:newUuid(),title:String(v.title).trim(),kind:v.kind||'Outro',remind_at:when.toISOString(),body:(v.body||'').slice(0,300),related:v.related||'',athlete_id:isUuid(v.athleteId)?v.athleteId:null,created_by:window.SF_AUTH_USER.id},'Lembrete',renderReminders);
      }else{
       const all=moduleData('reminders');all.push({...v,id:uid(),createdAt:new Date().toISOString()});
-      if(write('sf-reminders',all)){notify('Lembrete salvo nesta demonstração local.');renderReminders()}
+      if(write('sf-reminders',all)){publishReminders();notify('Lembrete salvo nesta demonstração local.');renderReminders()}
      }
      break}
     case'assistant':{
@@ -1026,6 +1454,10 @@ async function answerAssistant(question){
      break}
    }
   }catch(e){notify(e.message||'Não foi possível salvar. Nada foi dado como salvo.')}
+  finally{
+   if(form.dataset)form.dataset.sfSubmitting='';
+   submitButtons.forEach(btn=>{btn.disabled=false});
+  }
  }
  // Lembretes de hoje: aviso ao abrir (nuvem/cache/demonstração).
  checkDueReminders();
@@ -1033,15 +1465,14 @@ async function answerAssistant(question){
  // aviso dos lembretes de hoje dispara na hora marcada.
  setInterval(()=>{
   checkDueReminders();
-  window.SF_REMINDERS=moduleData('reminders');
-  window.dispatchEvent(new CustomEvent('sf:reminders-updated',{detail:{count:window.SF_REMINDERS.length}}));
+  publishReminders();
   const active=document.getElementById('page-reminders')?.classList.contains('active');
   const typing=active&&document.activeElement&&['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName);
   if(active&&!typing)renderReminders();
  },60000)?.unref?.();
  // Build page data when a module card is opened.
  window.sfModulesV21={go,render,version:'2.3.0-nuvem'};
- window.SF_MODULES_CLOUD={reload:loadModulesCloud,pending:()=>pendingQueue().length,competitions:()=>moduleData('competitions'),reminders:()=>moduleData('reminders'),status:()=>cloudState.status};
+ window.SF_MODULES_CLOUD={reload:loadModulesCloud,flush:flushPending,refreshSigned:refreshSignedUrls,pending:()=>pendingQueue().length,failed:()=>failedQueue().length,competitions:()=>moduleData('competitions'),reminders:()=>moduleData('reminders'),status:()=>cloudState.status};
  window.addEventListener('sf:cloud-loaded',()=>{loadModulesCloud()});
  window.addEventListener('sf:app-auth-ready',()=>{setTimeout(()=>loadModulesCloud(),300)});
  window.addEventListener('sf:signed-out',()=>{stopModulesRealtime()});

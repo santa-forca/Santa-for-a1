@@ -131,6 +131,7 @@
     set('athleteAge', row.birth_date);
     set('athleteContact', row.contact);
     set('athleteHeight', row.height);
+    set('athleteWeight', row.weight_kg);
     set('athleteCategory', row.category);
     set('athleteModality', row.modality || 'Basquete');
     set('athletePosition', row.position);
@@ -161,9 +162,19 @@
       if (button) button.disabled = true;
       list.textContent = 'Consultando fichas no Supabase...';
       try {
-        const rows = await window.SF_DATA.list('athletes', {
-          select: 'id,name,birth_date,contact,height,category,modality,position,jersey_number,notes'
-        });
+        let rows;
+        try {
+          rows = await window.SF_DATA.list('athletes', {
+            select: 'id,name,birth_date,contact,height,weight_kg,category,modality,position,jersey_number,notes,archived_at'
+          });
+        } catch (error) {
+          // Coluna nova ainda sem migração: consulta antiga em vez de quebrar o painel.
+          if (!/PGRST204|42703|column/i.test(`${error?.code || ''} ${error?.message || ''}`)) throw error;
+          rows = await window.SF_DATA.list('athletes', {
+            select: 'id,name,birth_date,contact,height,category,modality,position,jersey_number,notes'
+          });
+        }
+        rows = rows.filter(row => !row.archived_at); // arquivado não é pendência
         const blank = value => value == null || String(value).trim() === '';
         const missing = row => {
           const items = [];

@@ -173,7 +173,9 @@
   function syncEnhancements(appState) {
     if (window.sfEnhancements?.setCloudData) {
       window.sfEnhancements.setCloudData({
-        trainings: [...(appState.trainings || []), ...(appState.archivedTrainings || [])],
+        // Calendário/avisos só com treinos ativos: arquivado fica no
+        // histórico de chamada/relatório, nunca na agenda.
+        trainings: (appState.trainings || []).filter(t => !t.archivedAt),
         games: cloudGames,
         // renderNotices/renderNotifications fazem .reverse(): recebem em ordem
         // cronológica para o aviso mais novo aparecer primeiro.
@@ -218,6 +220,10 @@
         ? cloudNotices.find(n => n.id === payload.new.id)
         : (payload ? cloudNotices.find(n => !previousIds.has(n.id)) : null);
       if (inserted && !window.sfAvisosUI) toast(`Novo comunicado: ${inserted.title}`);
+      else if (payload?.eventType === "UPDATE" && payload.new && !window.sfAvisosUI) {
+        const edited = cloudNotices.find(n => n.id === payload.new.id);
+        if (edited) toast(`Comunicado atualizado: ${edited.title}`);
+      }
     }
   }
 
@@ -241,12 +247,13 @@
   function todayEvents() {
     const today = localToday();
     const appState = state() || {};
+    // key = impressão (nome/horário/local): remarcou, re-avisa.
     const trainings = (appState.trainings || [])
       .filter(t => t.date === today && !t.archivedAt)
-      .map(t => ({ key: `treino:${t.id}`, label: `Hoje tem treino: ${t.name}`, meta: [t.time, t.place].filter(Boolean).join(" · ") }));
+      .map(t => ({ id: `treino:${t.id}`, key: `treino:${t.id}|${t.name}|${t.time || ""}|${t.place || ""}`, label: `Hoje tem treino: ${t.name}`, meta: [t.time, t.place].filter(Boolean).join(" · ") }));
     const games = (cloudGames.length ? cloudGames : (appState.games || []))
       .filter(g => g.date === today)
-      .map(g => ({ key: `jogo:${g.id}`, label: `Hoje tem jogo: Santa Força × ${g.opponent}`, meta: [g.time, g.place].filter(Boolean).join(" · ") }));
+      .map(g => ({ id: `jogo:${g.id}`, key: `jogo:${g.id}|${g.opponent}|${g.time || ""}|${g.place || ""}`, label: `Hoje tem jogo: Santa Força × ${g.opponent}`, meta: [g.time, g.place].filter(Boolean).join(" · ") }));
     return [...trainings, ...games];
   }
   function renderTodayBanner(events) {
@@ -265,21 +272,35 @@
       `<div class="sf-today-banner-item"><strong>🏀 ${escHtml(e.label)}</strong>${e.meta ? `<span>${escHtml(e.meta)}</span>` : ""}</div>`
     ).join("");
   }
+  const todayToastPending = new Set();
   function checkTodayEvents() {
     if (!window.SF_AUTH_USER || window.SF_AUTH_USER.demo) { renderTodayBanner([]); return; }
     const events = todayEvents();
     renderTodayBanner(events);
-    if (!isStudent() || !events.length) return;
+    if (!isStudent() || !events.length || document.hidden) return;
+    if (window.SF_NOTIFY_PREF && !window.SF_NOTIFY_PREF("notifyTraining")) return; // sem marcar visto
     const seenKey = `sf-today-seen:${window.SF_AUTH_USER.id}:${localToday()}`;
-    let seen = [];
-    try { seen = JSON.parse(localStorage.getItem(seenKey) || "[]"); } catch { seen = []; }
-    const fresh = events.filter(e => !seen.includes(e.key));
-    if (!fresh.length) return;
-    try { localStorage.setItem(seenKey, JSON.stringify([...seen, ...fresh.map(e => e.key)])); } catch { /* toast sem memória é aceitável */ }
-    fresh.forEach((e, i) => setTimeout(() => toast(`${e.label}${e.meta ? ` · ${e.meta}` : ""}`), 800 + i * 3600));
+    // visto = última impressão mostrada por evento (A->B->A re-avisa).
+    let seen = {};
+    try { const raw = JSON.parse(localStorage.getItem(seenKey) || "{}"); if (raw && typeof raw === "object" && !Array.isArray(raw)) seen = raw; } catch { seen = {}; }
+    const fresh = events.filter(e => seen[e.id] !== e.key && !todayToastPending.has(e.key));
+    fresh.forEach((e, i) => {
+      todayToastPending.add(e.key);
+      setTimeout(() => {
+        todayToastPending.delete(e.key);
+        if (document.hidden) return; // não mostrou: não marca, tenta de novo
+        toast(`${e.label}${e.meta ? ` · ${e.meta}` : ""}`);
+        // Marca visto ao MOSTRAR, não ao agendar o toast.
+        let current = {};
+        try { const raw = JSON.parse(localStorage.getItem(seenKey) || "{}"); if (raw && typeof raw === "object" && !Array.isArray(raw)) current = raw; } catch { current = {}; }
+        current[e.id] = e.key;
+        try { localStorage.setItem(seenKey, JSON.stringify(current)); } catch { /* toast sem memória é aceitável */ }
+      }, 800 + i * 3600);
+    });
   }
   // Virada do dia com o app aberto: aviso de hoje entra/some sozinho.
   setInterval(checkTodayEvents, 60000)?.unref?.();
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) checkTodayEvents(); });
 
   // ADM lança/edita/arquiva treino -> atleta recebe na hora: calendário,
   // lista de treinos e próxima atividade (dashboard) são redesenhados.
@@ -326,11 +347,26 @@
   // nos eventos Realtime); sem vínculo, nenhuma ficha de terceiro é pedida.
   function athleteQuery(account) {
     if (account.role === "student") {
+      // select "*" (a RLS só entrega a própria linha): lista explícita de
+      // colunas quebrava a ficha inteira se uma coluna nova (peso, camisa,
+      // archived_at) ainda não existisse no banco.
       return account.athleteId
-        ? listRemote("athletes", { select: "id,name,birth_date,category,modality,position,height,photo_path,contact,notes,created_at", filters: { id: account.athleteId } })
+        ? listRemote("athletes", { filters: { id: account.athleteId } })
         : Promise.resolve([]);
     }
     return listRemote("athletes", { order: { column: "name", ascending: true } });
+  }
+
+  // Ativos e arquivados são listas separadas: arquivado sai do elenco,
+  // da chamada nova e do dashboard, mas continua em archivedAthletes para
+  // a lista "Atletas arquivados" (desarquivar), histórico e relatório.
+  async function splitAthletes(rows) {
+    const mapped = rows.map(mapAthlete);
+    const [active, archived] = await Promise.all([
+      withAthletePhotoUrls(mapped.filter(a => !a.archivedAt)),
+      withAthletePhotoUrls(mapped.filter(a => a.archivedAt))
+    ]);
+    return { active, archived };
   }
 
   function attendanceQuery(account) {
@@ -358,8 +394,10 @@
     const rows = await athleteQuery(account);
     const appState = state();
     if (!appState || !window.SF_AUTH_USER || window.SF_AUTH_USER.demo || window.SF_AUTH_USER.id !== account.id) return;
-    appState.athletes = await withAthletePhotoUrls(rows.map(mapAthlete));
+    const split = await splitAthletes(rows);
     if (!window.SF_AUTH_USER || window.SF_AUTH_USER.id !== account.id) return;
+    appState.athletes = split.active;
+    appState.archivedAthletes = split.archived;
     setModuleStatus("athletes", "ready", null);
     renderSharedViews();
     window.dispatchEvent(new CustomEvent("sf:athletes-updated", { detail: { count: appState.athletes.length, eventType: payload?.eventType || null } }));
@@ -549,6 +587,9 @@
       modality: row.modality || "Basquete",
       position: row.position || "",
       height: row.height ?? row.height_cm ?? "",
+      weight: row.weight_kg ?? row.weight ?? "",
+      jerseyNumber: row.jersey_number ?? "",
+      archivedAt: row.archived_at || null,
       photoPath: row.photo_path || "",
       photoUrl: "",
       contact: row.contact || "",
@@ -650,11 +691,14 @@
       if (!window.SF_AUTH_USER || window.SF_AUTH_USER.id !== loadUid) return; // trocou de conta durante a carga
 
       if (athleteRes.status === "fulfilled") {
-        appState.athletes = athleteRes.value.map(mapAthlete);
+        const split = await splitAthletes(athleteRes.value);
+        if (!window.SF_AUTH_USER || window.SF_AUTH_USER.id !== loadUid) return;
+        appState.athletes = split.active;
+        appState.archivedAthletes = split.archived;
         setModuleStatus("athletes", "ready", null);
-        appState.athletes = await withAthletePhotoUrls(appState.athletes);
       } else {
         appState.athletes = [];
+        appState.archivedAthletes = [];
         setModuleStatus("athletes", "error", athleteRes.reason?.message || String(athleteRes.reason));
       }
 
@@ -667,8 +711,6 @@
         appState.archivedTrainings = [];
         setModuleStatus("trainings", "error", trainingRes.reason?.message || String(trainingRes.reason));
       }
-
-      appState.archivedAthletes = [];
 
       if (attendanceRes.status === "fulfilled") {
         appState.attendance = convertAttendance(attendanceRes.value);
@@ -746,11 +788,38 @@
     if (!window.SF_CLOUD_READY) throw new Error("Os dados do Supabase ainda não foram carregados. Aguarde a sincronização e tente novamente; nenhum dado foi enviado.");
   }
 
+  // Coluna ainda não criada no banco (migração pendente): o PostgREST
+  // responde PGRST204/42703. Só essas colunas podem ser retiradas numa
+  // segunda tentativa — e o ADM é avisado do que NÃO foi salvo.
+  const OPTIONAL_ATHLETE_COLUMNS = ["weight_kg", "jersey_number", "archived_at"];
+  function missingAthleteColumn(error) {
+    const text = `${error?.message || ""} ${error?.details || ""} ${error?.hint || ""}`;
+    const isMissing = error?.code === "PGRST204" || error?.code === "42703" ||
+      /could not find the .* column|column .* does not exist/i.test(text);
+    if (!isMissing) return null;
+    return OPTIONAL_ATHLETE_COLUMNS.find(column => text.includes(column)) || "";
+  }
+
   async function saveAthlete(form) {
     requireAdmin();
     const id = $("athleteId").value;
     const name = $("athleteName").value.trim();
     if (!name) throw new Error("Informe o nome do atleta.");
+    const jerseyRaw = ($("athleteJerseyNumber")?.value || "").trim();
+    if (jerseyRaw && !/^\d{1,3}$/.test(jerseyRaw)) {
+      throw new Error("O número da camisa deve ser um número inteiro entre 0 e 999.");
+    }
+    const birthDate = $("athleteAge")?.value || "";
+    if (birthDate && !/^\d{4}-\d{2}-\d{2}$/.test(birthDate)) {
+      throw new Error("A data de nascimento está em formato inválido. Selecione novamente a data.");
+    }
+    const numberOrNull = (elementId) => {
+      const raw = ($(elementId)?.value || "").trim().replace(",", ".");
+      if (!raw) return null;
+      const value = Number(raw);
+      if (!Number.isFinite(value)) throw new Error("Confira altura e peso: use apenas números.");
+      return value;
+    };
     const photoFile = $("athletePhoto")?.files?.[0] || null;
     let photoPath = null;
     if (photoFile) {
@@ -760,23 +829,73 @@
       const uploaded = await window.SF_DATA.uploadPrivate(photoFile, "athlete-photos");
       photoPath = uploaded.path;
     }
+    // TODOS os campos do formulário. Campo ausente do DOM (nascimento,
+    // categoria e modalidade são injetados por sf-v224-repair.js) não entra
+    // no payload: assim editar a ficha nunca apaga o valor já gravado.
     const payload = {
       name,
-      birth_date: $("athleteAge").value || null,
-      height: $("athleteHeight").value ? Number($("athleteHeight").value) : null,
-      category: $("athleteCategory").value || null,
-      modality: $("athleteModality").value.trim() || "Basquete",
+      height: numberOrNull("athleteHeight"),
+      weight_kg: numberOrNull("athleteWeight"),
+      jersey_number: jerseyRaw === "" ? null : Number(jerseyRaw),
       position: $("athletePosition").value.trim() || null,
       contact: $("athleteContact").value.trim() || null,
       notes: $("athleteNotes").value.trim() || null
     };
+    if ($("athleteAge")) payload.birth_date = birthDate || null;
+    if ($("athleteCategory")) payload.category = $("athleteCategory").value.trim() || null;
+    if ($("athleteModality")) payload.modality = $("athleteModality").value.trim() || "Basquete";
     if (photoPath) payload.photo_path = photoPath;
-    if (id) await window.SF_DATA.update("athletes", id, payload);
-    else await window.SF_DATA.insert("athletes", payload);
+    const dropped = [];
+    let saved = null;
+    for (;;) {
+      try {
+        saved = id
+          ? await window.SF_DATA.update("athletes", id, payload)
+          : await window.SF_DATA.insert("athletes", payload);
+        break;
+      } catch (error) {
+        const column = missingAthleteColumn(error);
+        if (column === null || (column && !(column in payload))) throw error;
+        // Sem identificar a coluna, retira as opcionais restantes de uma vez.
+        const remove = column ? [column] : OPTIONAL_ATHLETE_COLUMNS.filter(c => c in payload);
+        if (!remove.length) throw error;
+        remove.forEach(c => { delete payload[c]; dropped.push(c); });
+      }
+    }
+    if (!saved || (Array.isArray(saved) && !saved.length)) {
+      throw new Error("O Supabase não confirmou a gravação da ficha (verifique o papel admin e as políticas RLS da tabela athletes).");
+    }
+    // Refresh direcionado: loadCloudState retorna em silêncio se já houver
+    // carga em andamento (busy) e a lista ficava com os valores antigos.
+    try { await refreshCloudAthletes(); }
+    catch (error) { console.warn("Ficha salva, mas a lista não atualizou", error); }
     $("athleteDialog").close();
     form.reset();
-    await loadCloudState();
-    banner("Ficha do atleta salva no Supabase.", "success");
+    if (dropped.length) {
+      const labels = { weight_kg: "peso", jersey_number: "número da camisa", archived_at: "arquivamento" };
+      banner(`Ficha salva, mas ${dropped.map(c => labels[c] || c).join(" e ")} NÃO foi salvo: a coluna ainda não existe no Supabase. Execute MIGRACAO-ARQUIVAR-ATLETA-E-FICHA.sql no SQL Editor e salve a ficha de novo.`, "error");
+    } else {
+      banner("Ficha do atleta salva no Supabase.", "success");
+    }
+  }
+
+  async function setAthleteArchived(id, archived) {
+    requireAdmin();
+    const appState = state();
+    const item = (archived ? appState?.athletes : appState?.archivedAthletes)?.find(a => a.id === id);
+    if (archived && !(await sfConfirm(`Arquivar o cadastro de ${item?.name || "atleta"}? O registro e o histórico de frequência ficarão preservados e poderão ser desarquivados.`))) return;
+    try {
+      await window.SF_DATA.update("athletes", id, { archived_at: archived ? new Date().toISOString() : null });
+    } catch (error) {
+      if (missingAthleteColumn(error) !== null) {
+        throw new Error("Arquivar ainda não é possível: a coluna archived_at não existe no Supabase. Execute MIGRACAO-ARQUIVAR-ATLETA-E-FICHA.sql no SQL Editor. Nenhum dado foi alterado.");
+      }
+      throw error;
+    }
+    try { await refreshCloudAthletes(); }
+    catch (error) { console.warn("Arquivamento salvo, mas a lista não atualizou", error); }
+    banner(archived ? "Atleta arquivado. Histórico preservado; desarquive na lista de arquivados." : "Atleta desarquivado e de volta ao elenco.", "success");
+    toast(archived ? "Atleta arquivado." : "Atleta desarquivado.");
   }
 
   async function saveTraining(form) {
@@ -1007,11 +1126,13 @@
     runSafely(() => handler(form), form).finally(() => { if (submit) submit.disabled = false; });
   }, true);
 
-  // Ações da lista também usam a base remota; exclusão de atleta fica bloqueada
-  // porque a tabela atual não possui arquivamento e o histórico usa FK RESTRICT.
+  // Ações da lista também usam a base remota. Arquivar atleta grava
+  // archived_at (histórico preservado, FK intacta) e desarquivar limpa a
+  // coluna; sem conta conectada, os handlers locais do index.html cuidam.
   document.addEventListener("click", event => {
     const target = event.target;
     const athleteDelete = target.closest?.("[data-delete-athlete]");
+    const athleteRestore = target.closest?.("[data-restore-athlete]");
     const trainingDelete = target.closest?.("[data-delete-training]");
     const mark = target.closest?.("[data-mark]");
     const clear = target.closest?.("#clearCall");
@@ -1019,12 +1140,10 @@
     const gameDelete = target.closest?.("[data-del-game]");
     const liveFinish = target.closest?.('[data-sf-action="finish-live"]');
 
-    if (athleteDelete) {
-      event.preventDefault(); event.stopImmediatePropagation();
-      banner("A exclusão/arquivamento de atletas foi bloqueada: o esquema remoto atual não tem archived_at e o histórico de chamadas referencia a ficha. Nenhum dado foi removido.", "info");
-      return;
-    }
-    const action = trainingDelete ? () => archiveTraining(trainingDelete.dataset.deleteTraining)
+    if ((athleteDelete || athleteRestore) && !window.SF_AUTH_USER) return; // modo local
+    const action = athleteDelete ? () => setAthleteArchived(athleteDelete.dataset.deleteAthlete, true)
+      : athleteRestore ? () => setAthleteArchived(athleteRestore.dataset.restoreAthlete, false)
+      : trainingDelete ? () => archiveTraining(trainingDelete.dataset.deleteTraining)
       : mark ? () => saveAttendance(mark)
       : clear ? () => clearAttendance()
       : noticeDelete ? () => deleteNotice(noticeDelete.dataset.delNotice)
@@ -1067,7 +1186,6 @@
     .cloud-state-banner[data-kind="error"]{border-color:#754040;background:#2b1919;color:#ffc7c0}
     .cloud-state-banner[hidden]{display:none!important}
     body.sf-role-student #page-games [data-edit-game],body.sf-role-student #page-games [data-del-game]{display:none!important}
-    #athleteList [data-delete-athlete]{display:none!important}
     .dashboard-personal-attendance{display:grid;gap:8px;margin-top:14px}
     .personal-attendance-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;background:#121416;border:1px solid #34302a;border-radius:10px}
     .personal-attendance-row span{display:grid;gap:3px;min-width:0}

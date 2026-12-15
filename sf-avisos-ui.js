@@ -43,7 +43,7 @@
   let store = null;
   const emptyStore = () => ({
     initNotices: false, initTrainings: false,
-    knownNotices: [], seenNotices: [],
+    knownNotices: [], seenNotices: [], knownNoticePrints: {}, // id -> impressão (p/ detectar edição)
     knownTrainings: {}, seenTrainings: [] // knownTrainings: id -> impressão (p/ detectar remarcação)
   });
 
@@ -58,6 +58,9 @@
     if (!Array.isArray(store.seenTrainings)) store.seenTrainings = [];
     if (!store.knownTrainings || typeof store.knownTrainings !== "object" || Array.isArray(store.knownTrainings)) {
       store.knownTrainings = {};
+    }
+    if (!store.knownNoticePrints || typeof store.knownNoticePrints !== "object" || Array.isArray(store.knownNoticePrints)) {
+      store.knownNoticePrints = {};
     }
     return store;
   }
@@ -86,7 +89,10 @@
         key, id: n.id ?? null,
         title: text(n.title) || "Comunicado",
         body: text(n.body),
-        when: text(n.publishedAt || n.published_at || n.date)
+        when: text(n.publishedAt || n.published_at || n.date),
+        // Edição muda título/corpo (não há updated_at em notices): a
+        // impressão é o que faz o comunicado editado voltar a não lido.
+        print: [text(n.title), text(n.body), text(n.updatedAt || n.updated_at)].join("|")
       });
     }
     // Mais novo primeiro, venha a lista em qualquer ordem.
@@ -135,7 +141,23 @@
   let hasNotices = false;   // já recebemos uma lista autoritativa nesta sessão?
   let hasTrainings = false;
 
+  // Lidas gravadas na conta (notice_reads, via enhancements.js) semeiam o
+  // "visto" local: trocar de aparelho não ressuscita não lidos.
+  function seedSeenFromAccount(ids) {
+    const list = Array.isArray(ids) ? ids : (window.SF_NOTICE_READ_IDS ? window.SF_NOTICE_READ_IDS() : []);
+    if (!list.length) return;
+    const before = store.seenNotices.length;
+    store.seenNotices = [...new Set([...store.seenNotices, ...list.map(String)])].slice(-MAX_IDS);
+    if (store.seenNotices.length !== before) { saveStore(); updateBadges(); }
+  }
+  const noticesPending = () =>
+    // Conta real, aparelho sem base e lidas da conta ainda não chegaram:
+    // não contar tudo como não lido (1º login não nasce com sininho cheio).
+    !!(window.SF_AUTH_USER && !window.SF_AUTH_USER.demo) &&
+    !store.initNotices && window.SF_NOTICE_READS_READY === false &&
+    !(window.SF_NOTICES_UNREAD && window.SF_NOTICE_READS_READY);
   const unreadNotices = () => {
+    if (noticesPending()) return [];
     const seen = new Set(store.seenNotices);
     return currentNotices.filter((n) => !seen.has(n.key));
   };
@@ -143,7 +165,10 @@
     const seen = new Set(store.seenTrainings);
     return currentTrainings.filter((t) => isUpcoming(t) && !seen.has(t.key));
   };
-  const unreadCount = () => unreadNotices().length + (window.SF_REMINDERS_UNREAD ? window.SF_REMINDERS_UNREAD() : 0) + (window.SF_EVENTS_UNREAD ? window.SF_EVENTS_UNREAD() : unreadTrainings().length);
+  // Sininho recebe tudo: comunicados + lembretes + treinos/jogos. Com a
+  // central presente ela conta comunicados (baseline + notice_reads);
+  // sem ela, vale o "visto" local deste aparelho.
+  const unreadCount = () => (window.SF_NOTICES_UNREAD ? window.SF_NOTICES_UNREAD() : unreadNotices().length) + (window.SF_REMINDERS_UNREAD ? window.SF_REMINDERS_UNREAD() : 0) + (window.SF_EVENTS_UNREAD ? window.SF_EVENTS_UNREAD() : unreadTrainings().length);
 
   /* ---------- badges do sininho (e dos itens de navegação já criados) ---------- */
   const BADGE_SELECTOR = [
@@ -371,6 +396,10 @@
     }
     saveStore();
     reassertBadges();
+    const ids = [];
+    if (kind === "notices" || kind === "all") ids.push(...currentNotices.map((n) => String(n.key)));
+    if (kind === "trainings" || kind === "all") ids.push(...currentTrainings.map((t) => "training:" + t.key));
+    if (ids.length) window.dispatchEvent(new CustomEvent("sf:avisos-read", { detail: { kind, ids } }));
   }
 
   /* ---------- sincronização: descobre novos, badge, toast, re-render ---------- */
@@ -410,12 +439,27 @@
 
     if (kind === "notices") {
       const known = new Set(store.knownNotices);
+      const prints = store.knownNoticePrints;
       fresh = firstSync ? [] : items.filter((n) => !known.has(n.key));
+      // Comunicado editado (impressão mudou) volta a não lido e avisa.
+      changed = firstSync ? [] : items.filter((n) => known.has(n.key) && prints[n.key] && prints[n.key] !== n.print);
       currentNotices = items;
       hasNotices = true;
       store.initNotices = true;
       store.knownNotices = items.map((n) => n.key).slice(0, MAX_IDS);
-      store.seenNotices = store.seenNotices.filter((k) => known.has(k) || items.some((n) => n.key === k));
+      store.knownNoticePrints = Object.fromEntries(items.slice(0, MAX_IDS).map((n) => [n.key, n.print]));
+      const changedKeys = new Set(changed.map((n) => n.key));
+      store.seenNotices = store.seenNotices.filter((k) => !changedKeys.has(k) && (known.has(k) || items.some((n) => n.key === k)));
+      if (firstSync) {
+        // 1ª base neste aparelho: semeia com as lidas da conta. Sem a
+        // central (enhancements), o que já existia entra como visto —
+        // 1º login não nasce com o sininho cheio de aviso antigo.
+        // Demonstração mantém os exemplos como novos.
+        seedSeenFromAccount();
+        if (!window.SF_NOTICES_UNREAD && !window.SF_AUTH_USER?.demo) {
+          store.seenNotices = [...new Set([...store.seenNotices, ...items.map((n) => n.key)])].slice(-MAX_IDS);
+        }
+      }
     } else {
       const known = store.knownTrainings;
       fresh = firstSync ? [] : items.filter((t) => !(t.key in known));
@@ -425,7 +469,12 @@
       store.initTrainings = true;
       store.knownTrainings = Object.fromEntries(items.slice(0, MAX_IDS).map((t) => [t.key, t.print]));
       const keys = new Set(items.map((t) => t.key));
-      store.seenTrainings = store.seenTrainings.filter((k) => keys.has(k));
+      const changedKeys = new Set(changed.map((t) => t.key));
+      // Treino remarcado volta a não lido (badge), não só toast.
+      store.seenTrainings = store.seenTrainings.filter((k) => keys.has(k) && !changedKeys.has(k));
+      if (firstSync && !window.SF_EVENTS_UNREAD && !window.SF_AUTH_USER?.demo) {
+        store.seenTrainings = [...new Set([...store.seenTrainings, ...items.map((t) => t.key)])].slice(-MAX_IDS);
+      }
     }
     saveStore();
 
@@ -436,7 +485,7 @@
     if (watching && (fresh.length || changed.length)) markRead(kind);
 
     scheduleRender(kind);
-    updateBadges(fresh.length > 0);
+    updateBadges(fresh.length > 0 || changed.length > 0);
 
     if (!isStudent() || watching || document.hidden) return; // toast é para o atleta
     const upcomingFresh = kind === "trainings" ? fresh.filter(isUpcoming) : fresh;
@@ -452,6 +501,10 @@
             body: `Mais recente: ${first.title}`, page: "notifications" }
         : { kind, eyebrow: "NOVOS TREINOS", title: `${upcomingFresh.length} treinos no calendário`,
             body: `Próximo: ${first.name} · ${formatTrainingWhen(first)}`, page: "calendar" });
+    } else if (kind === "notices" && changed.length) {
+      const item = changed[0];
+      showToast({ kind, eyebrow: "COMUNICADO ATUALIZADO", title: item.title,
+        body: item.body, page: "notifications" });
     } else if (kind === "trainings" && changed.filter(isUpcoming).length) {
       const item = changed.filter(isUpcoming)[0];
       showToast({ kind, eyebrow: "TREINO ATUALIZADO", title: item.name,
@@ -463,6 +516,9 @@
   const onNotices = (e) => sync("notices", e?.detail || {});
   const onTrainings = (e) => sync("trainings", e?.detail || {});
   window.addEventListener("sf:notices-updated", onNotices);
+  window.addEventListener("sf:notice-reads-loaded", (e) => { seedSeenFromAccount(e?.detail?.ids); reassertBadges(); });
+  window.addEventListener("sf:notifications-changed", () => reassertBadges());
+  window.addEventListener("sf:games-updated", () => reassertBadges());
   window.addEventListener("sf:reminders-updated", () => reassertBadges());
   window.addEventListener("sf:trainings-updated", onTrainings);
   window.addEventListener("sf:training-updated", onTrainings); // alias defensivo
