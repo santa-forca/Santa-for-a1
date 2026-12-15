@@ -405,6 +405,37 @@ jobs:
               open(caminho,"w",encoding="utf-8").write(fonte)
           print("deep link e permissão de câmera presentes no AndroidManifest")
           PYEOF
+          # Sem zoom de página no WebView: pinça/toque duplo não ampliam o
+          # aplicativo (a página também trava via viewport/touch-action).
+          # Ampliar texto continua nas configurações de acessibilidade.
+          python3 - <<'PYEOF'
+          import glob,re,sys
+          achados=glob.glob("android/app/src/main/java/**/MainActivity.java",recursive=True)
+          if len(achados)!=1: sys.exit(f"::error::MainActivity.java: esperava 1, achei {achados}")
+          caminho=achados[0]
+          fonte=open(caminho,encoding="utf-8").read()
+          if "setSupportZoom" not in fonte:
+              m=re.search(r"^package\s+([\w.]+);",fonte,re.M)
+              if not m: sys.exit("::error::package não encontrado na MainActivity gerada")
+              fonte=("package "+m.group(1)+";\n\n"
+                "import android.os.Bundle;\n"
+                "import android.webkit.WebSettings;\n\n"
+                "import com.getcapacitor.BridgeActivity;\n\n"
+                "public class MainActivity extends BridgeActivity {\n"
+                "    @Override\n"
+                "    public void onCreate(Bundle savedInstanceState) {\n"
+                "        super.onCreate(savedInstanceState);\n"
+                "        if (getBridge() != null && getBridge().getWebView() != null) {\n"
+                "            WebSettings settings = getBridge().getWebView().getSettings();\n"
+                "            settings.setSupportZoom(false);\n"
+                "            settings.setBuiltInZoomControls(false);\n"
+                "            settings.setDisplayZoomControls(false);\n"
+                "        }\n"
+                "    }\n"
+                "}\n")
+              open(caminho,"w",encoding="utf-8").write(fonte)
+          print("zoom do WebView desativado na MainActivity")
+          PYEOF
 
       # Ícone/splash gerados da logo oficial, com fundo no preto da logo
       # #000000 (nova paleta fixa: preto, vermelho #da030a e branco).
