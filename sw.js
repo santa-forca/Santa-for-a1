@@ -6,29 +6,25 @@
 //    servidor (cache: "no-store", ignorando também o cache HTTP) e só usa o
 //    cache como reserva offline. Assim, avisos/tema/logo novos chegam mesmo
 //    se alguém esquecer de subir a versão do cache abaixo.
-// 2) Cache versionado: a cada publicação, suba CACHE_NAME (v307 -> v308...).
+// 2) Cache versionado: a cada publicação, suba CACHE_NAME (v317 -> v318...).
 //    Na ativação, todos os caches antigos são apagados.
 // 3) Supabase/Realtime NUNCA passa pelo cache: qualquer chamada cross-origin,
 //    qualquer método != GET e qualquer rota da API do Supabase vai direto
 //    para a rede, sem respondWith e sem gravar nada.
-const CACHE_NAME = "santa-forca-shell-v317";
+const CACHE_NAME = "santa-forca-shell-v318";
 
-// Somente o shell do app. Nada de .sql/.md: além de não servirem offline,
-// um arquivo ausente derrubava o cache.addAll inteiro e o SW novo nunca
-// instalava — o app ficava preso na versão velha.
+// Somente o shell realmente usado pelo app (mesma allowlist do www no
+// workflow do APK, sem o próprio sw.js): index/demo, manifest, tema, os JS
+// carregados pelo index.html e as logos símbolo/completa. Nada de arquivo
+// morto (styles.css, app.js, ui-v2.css, brand/hero SVG, *-crest.png,
+// app-icon) nem .sql/.md: além de não servirem offline, um arquivo ausente
+// derrubava o cache.addAll inteiro e o SW novo nunca instalava — o app
+// ficava preso na versão velha.
 const PRECACHE = [
   "./",
   "./index.html",
-  "./styles.css",
-  "./app.js",
   "./enhancements.js",
   "./ui-v2.js",
-  "./ui-v2.css",
-  "./brand.svg",
-  "./hero-banner.svg",
-  "./santa-forca-dunk-crest.png",
-  "./santa-forca-app-icon.png",
-  "./santa-forca-paraiba-crest.png",
   "./manifest.webmanifest",
   "./modules-v21.js",
   "./sf-chat.js",

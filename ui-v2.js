@@ -465,11 +465,19 @@
       // (ex.: gestão administrativa para atleta).
       const searchHidden = new Set();
       const searchOpened = new Set();
+      const normalizeSearch = value => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('pt-BR');
+      const emptyState = document.createElement('p');
+      emptyState.className = 'settings-search-empty';
+      emptyState.textContent = 'Nenhuma configuração encontrada. Tente outra palavra.';
+      emptyState.hidden = true;
+      wrap.after(emptyState);
       searchInput?.addEventListener('input', e => {
-        const q = e.target.value.trim().toLocaleLowerCase('pt-BR');
-        stack.querySelectorAll('details.settings-accordion, #sfMoreLinks').forEach(section => {
+        const q = normalizeSearch(e.target.value.trim());
+        let visibleCount = 0;
+        settings.querySelectorAll('details.settings-accordion, #sfMoreLinks').forEach(section => {
           const baseHidden = section.hidden && !searchHidden.has(section);
-          const match = !q || section.textContent.toLocaleLowerCase('pt-BR').includes(q);
+          const match = !q || normalizeSearch(section.textContent).includes(q);
+          if (!baseHidden && match) visibleCount += 1;
           section.hidden = baseHidden || !match;
           if (!baseHidden && !match) searchHidden.add(section);
           else searchHidden.delete(section);
@@ -482,6 +490,7 @@
             searchOpened.delete(section);
           }
         });
+        emptyState.hidden = !q || visibleCount > 0;
       });
     }
     if (stack && !$('sfAdminTools')) {

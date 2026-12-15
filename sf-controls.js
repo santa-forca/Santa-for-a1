@@ -104,6 +104,7 @@
   var ICON_CHEVRON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
   var ICON_CALENDAR = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>';
   var ICON_CLOCK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
+  var ICON_UPLOAD = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4m0 0 4 4m-4-4L8 8"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>';
   var ICON_CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12.5 9.5 18 20 6.5"/></svg>';
 
   /* ---------------- CSS embutido ---------------------------------------- */
@@ -794,11 +795,31 @@
     sync();
   }
 
+
+  /* ================= ARQUIVO ============================================ */
+  function enhanceFile(input) {
+    var ctl = buildProxy(input, ICON_UPLOAD, 'dialog');
+    ctl.button.removeAttribute('aria-expanded');
+    function sync() {
+      var files = input.files ? Array.prototype.slice.call(input.files) : [];
+      if (!files.length) syncButton(input, ctl, input.multiple ? 'Escolher arquivos' : 'Escolher arquivo', true);
+      else if (files.length === 1) syncButton(input, ctl, files[0].name, false);
+      else syncButton(input, ctl, files.length + ' arquivos selecionados', false);
+      if (files.length) ctl.button.title = files.map(function (f) { return f.name; }).join(', ');
+    }
+    input._sfSync = sync;
+    input.addEventListener('change', sync);
+    input.addEventListener('click', function (e) { e.stopPropagation(); });
+    ctl.button.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); if (!input.disabled) input.click(); });
+    sync();
+  }
+
   /* ================= varredura + MutationObserver ======================= */
   var SELECTOR = 'select:not([data-sf-native]),' +
     'input[type="date"]:not([data-sf-native]),' +
     'input[type="time"]:not([data-sf-native]),' +
-    'input[type="datetime-local"]:not([data-sf-native])';
+    'input[type="datetime-local"]:not([data-sf-native]),' +
+    'input[type="file"]:not([data-sf-native]):not([hidden])';
 
   function enhance(node) {
     if (!node || node._sfEnhanced || !node.parentNode) return;
@@ -806,6 +827,7 @@
     node._sfEnhanced = true;
     try {
       if (node.tagName === 'SELECT') enhanceSelect(node);
+      else if (node.type === 'file') enhanceFile(node);
       else enhanceDateTime(node);
     } catch (e) {
       node._sfEnhanced = false; // falhou: controle nativo continua visível

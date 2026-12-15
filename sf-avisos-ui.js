@@ -274,7 +274,7 @@
       .sf-avisos-icon svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;
         stroke-linecap:round;stroke-linejoin:round}
       .sf-avisos-copy{flex:1;min-width:0}
-      .sf-avisos-eyebrow{margin:0 0 3px;font-size:9px;font-weight:800;letter-spacing:1.8px;
+      .sf-avisos-eyebrow{margin:0 0 3px;font-size:11px;font-weight:800;letter-spacing:1.8px;
         color:var(--sf-blue-bright,#7cc2ff)}
       .sf-avisos-title{margin:0;font:600 17px/1.2 Oswald,sans-serif;letter-spacing:.2px;overflow-wrap:anywhere}
       .sf-avisos-body{margin:4px 0 0;font-size:12.5px;line-height:1.45;color:var(--sf-muted,#a7b3c2);
@@ -286,7 +286,7 @@
       .sf-avisos-close{flex:0 0 28px;width:28px;height:28px;border-radius:9px;cursor:pointer;
         background:transparent;border:1px solid rgba(124,194,255,.3);color:var(--sf-muted,#a7b3c2);font-size:15px;line-height:1}
       .sf-avisos-badge{position:absolute;right:-5px;top:-5px;background:#b82f2f;color:#fff;font-style:normal;
-        border-radius:50%;font-size:9px;min-width:17px;height:17px;display:grid;place-items:center;border:1px solid #080b0e}
+        border-radius:50%;font-size:11px;min-width:17px;height:17px;display:grid;place-items:center;border:1px solid #080b0e}
       .sf-avisos-pulse i,.sf-avisos-pulse .sf-avisos-badge{animation:sfAvisosPulse .45s ease 2}
       @keyframes sfAvisosPulse{50%{transform:scale(1.45)}}
       @media (max-width:600px){#sfAvisosToasts{left:12px;right:12px;width:auto;
@@ -318,7 +318,8 @@
 
   function showToast({ kind, eyebrow, title, body, page }) {
     // Configurações > Notificações manda de verdade no aviso na tela.
-    if (window.SF_NOTIFY_PREF && !window.SF_NOTIFY_PREF(kind === "notices" ? "notifyAdmin" : "notifyTraining")) return;
+    const prefId={notices:"notifyAdmin",trainings:"notifyTraining",games:"notifyGames",reminders:"notifyReminders"}[kind]||"notifyAdmin";
+    if (window.SF_NOTIFY_PREF && !window.SF_NOTIFY_PREF(prefId)) return;
     const box = toastBox();
     if (!box) return;
     while (box.children.length >= MAX_TOASTS) dismissToast(box.firstElementChild);

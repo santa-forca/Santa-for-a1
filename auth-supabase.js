@@ -7,11 +7,16 @@
  *   e attendance.marked_by. O vínculo esportivo fica em SF_AUTH_USER.athleteId.
  * - SF_AUTH_USER/SF_ADMIN_SESSION são definidos ANTES do evento
  *   "sf:authenticated" ser disparado, em TODOS os caminhos de entrada
- *   (login manual, restauração de sessão, confirmação de e-mail/recuperação
- *   via onAuthStateChange). É esse evento que faz a UI entrar no app e
+ *   (login manual, restauração de sessão e confirmação de e-mail via
+ *   onAuthStateChange). É esse evento que faz a UI entrar no app e
  *   disparar "sf:app-auth-ready", que por sua vez carrega a nuvem e liga o
  *   Realtime dos avisos. Antes, o login manual não disparava o evento e
  *   módulos que só ouvem "sf:authenticated" nunca carregavam nesse caminho.
+ * - Recuperação de senha é a exceção: type=recovery/PASSWORD_RECOVERY liga
+ *   o gate (recoveryMode) antes de qualquer publicação e dispara somente
+ *   "sf:password-recovery" — nunca "sf:authenticated". A sessão do link só
+ *   serve para trocar a senha; depois disso é exigido um login novo. Se a
+ *   pessoa desistir e entrar manualmente, o login validado limpa o gate.
  * - "sf:signed-out" é disparado uma única vez quando uma conta publicada é
  *   encerrada (logout, expiração, logout em outra aba), para a UI e o
  *   Realtime desligarem junto com a sessão.
@@ -43,6 +48,122 @@
   // conexão voltar; o login explícito (ou recarregar a página) publica.
   let suppressedUserId = null;
 
+  /* Gate total da recuperação de senha.
+   *
+   * O link chega com type=recovery no hash (implicit) ou na query (PKCE).
+   * Ele é detectado já na avaliação deste script, antes de restoreSession
+   * poder publicar a sessão que o detectSessionInUrl vai criar. Como o
+   * Supabase consome/limpa o hash ao processar o link, recarregar a página
+   * no meio da troca perderia o sinal da URL e a sessão persistida seria
+   * restaurada como login comum; por isso o gate também fica marcado no
+   * localStorage (só "1", nenhum token) até a troca terminar, um login
+   * manual validado acontecer ou o logout ser confirmado. */
+  const RECOVERY_STORAGE_KEY = "sf-password-recovery:v1";
+  let recoveryMode = false;
+  let recoveryEventDispatched = false;
+
+  function urlHasPasswordRecovery() {
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.get("type") === "recovery") return true;
+      const rawHash = url.hash.replace(/^#/, "");
+      const hashQuery = rawHash.includes("?")
+        ? rawHash.slice(rawHash.indexOf("?") + 1)
+        : rawHash;
+      return new URLSearchParams(hashQuery).get("type") === "recovery";
+    } catch {
+      return /[?&#]type=recovery(?:&|$)/.test(String(window.location?.href || ""));
+    }
+  }
+
+  function persistRecoveryMode() {
+    try {
+      if (recoveryMode) window.localStorage?.setItem(RECOVERY_STORAGE_KEY, "1");
+      else window.localStorage?.removeItem(RECOVERY_STORAGE_KEY);
+    } catch { /* sem storage, o gate em memória + URL ainda barram esta página */ }
+  }
+
+  // Remove só os parâmetros de autenticação/recuperação da URL, preservando
+  // rota/âncora e demais parâmetros do app. Nunca chamar antes de o cliente
+  // Supabase processar o link, senão o detectSessionInUrl perde os tokens.
+  function clearRecoveryUrl() {
+    try {
+      const url = new URL(window.location.href);
+      const authParams = ["access_token", "refresh_token", "provider_token",
+        "provider_refresh_token", "expires_in", "expires_at", "token_type", "type"];
+      const recoveryOnlyParams = ["code", "error", "error_code", "error_description"];
+      const strip = params => {
+        const isRecovery = params.get("type") === "recovery";
+        for (const key of [...params.keys()]) {
+          if (authParams.includes(key) || (isRecovery && recoveryOnlyParams.includes(key))) {
+            params.delete(key);
+          }
+        }
+      };
+      strip(url.searchParams);
+      const rawHash = url.hash.replace(/^#/, "");
+      let hashPrefix = "";
+      let hashQuery = rawHash;
+      const queryIndex = rawHash.indexOf("?");
+      if (queryIndex >= 0) {
+        hashPrefix = rawHash.slice(0, queryIndex);
+        hashQuery = rawHash.slice(queryIndex + 1);
+      } else if (rawHash.startsWith("/")) {
+        hashPrefix = rawHash;
+        hashQuery = "";
+      }
+      const hashParams = new URLSearchParams(hashQuery);
+      strip(hashParams);
+      const nextHashQuery = hashParams.toString();
+      const nextHash = hashPrefix && nextHashQuery
+        ? `${hashPrefix}?${nextHashQuery}`
+        : (hashPrefix || nextHashQuery);
+      url.hash = nextHash ? `#${nextHash}` : "";
+      if (url.href !== window.location.href) {
+        window.history.replaceState(null, "", url.href);
+      }
+    } catch { /* URL exótica (ex.: file://): o gate em memória continua valendo */ }
+  }
+
+  function dispatchPasswordRecovery() {
+    if (recoveryEventDispatched) return; // um aviso por entrada no gate
+    recoveryEventDispatched = true;
+    window.dispatchEvent(new Event("sf:password-recovery"));
+  }
+
+  function enterPasswordRecovery(dispatch = true) {
+    const wasRecoveryMode = recoveryMode;
+    recoveryMode = true;
+    persistRecoveryMode();
+    // Invalida publicações em voo (restauração/listener) desta sessão. Com
+    // login/cadastro manual em andamento, quem manda na geração é esse
+    // fluxo: o PASSWORD_RECOVERY do link antigo não pode fazê-lo falhar.
+    if (!wasRecoveryMode && authFlowInFlight === 0) {
+      authGeneration += 1;
+      publishAttempt += 1;
+    }
+    if (currentAccount || publishedSignature) clearAccount();
+    if (dispatch) dispatchPasswordRecovery();
+  }
+
+  function clearRecoveryMode() {
+    recoveryMode = false;
+    recoveryEventDispatched = false;
+    persistRecoveryMode();
+    clearRecoveryUrl();
+  }
+
+  function syncRecoveryModeFromUrl(dispatch = false) {
+    if (urlHasPasswordRecovery()) enterPasswordRecovery(dispatch);
+    return recoveryMode;
+  }
+
+  recoveryMode = urlHasPasswordRecovery() || (() => {
+    try { return window.localStorage?.getItem(RECOVERY_STORAGE_KEY) === "1"; }
+    catch { return false; }
+  })();
+  if (recoveryMode) persistRecoveryMode();
+
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
   function normalizeRole(raw) {
@@ -70,6 +191,9 @@
   }
 
   function publishAccount(account) {
+    // Defesa final do gate: nenhum caminho publica conta em recuperação.
+    // O login manual limpa o gate antes de chamar publishAccount.
+    if (recoveryMode) return null;
     const signature = signatureOf(account);
     currentAccount = account;
     // Definidos antes do evento: quem ouve "sf:authenticated" (UI, carga
@@ -144,15 +268,35 @@
   function attachAuthListener(client) {
     if (typeof client.auth?.onAuthStateChange !== "function") return;
     client.auth.onAuthStateChange((event, session) => {
+      if (event === "TOKEN_REFRESHED" && session?.access_token) {
+        // O socket Realtime avalia a RLS com o JWT: sem setAuth ele segue
+        // com o token vencido e os canais param de receber eventos.
+        try {
+          const result = client.realtime?.setAuth?.(session.access_token);
+          if (result && typeof result.catch === "function") result.catch(() => {});
+        } catch { /* a reconexão do SF_DATA.subscribe refaz o setAuth */ }
+      }
       if (event === "SIGNED_OUT") {
         suppressedUserId = null;
         authGeneration += 1;
         publishAttempt += 1;
+        // Sem sessão não há o que barrar: encerra também o gate.
+        clearRecoveryMode();
         clearAccount();
         return;
       }
       if (event === "PASSWORD_RECOVERY") {
-        window.dispatchEvent(new Event("sf:password-recovery"));
+        // Liga o gate antes de qualquer publicação e avisa só a tela de
+        // troca de senha: nada de SF_AUTH_USER nem "sf:authenticated".
+        enterPasswordRecovery(true);
+        return;
+      }
+      // INITIAL_SESSION/SIGNED_IN/TOKEN_REFRESHED/USER_UPDATED da sessão do
+      // link (a URL ainda pode trazer type=recovery) nunca publicam conta.
+      syncRecoveryModeFromUrl(false);
+      if (recoveryMode) {
+        if (currentAccount || publishedSignature) clearAccount();
+        return;
       }
       if (!session?.user) {
         // Cliente criado sem sessão, mas havia conta publicada (sessão
@@ -164,12 +308,12 @@
         }
         return;
       }
-      if (!["INITIAL_SESSION", "SIGNED_IN", "TOKEN_REFRESHED", "USER_UPDATED", "PASSWORD_RECOVERY"].includes(event)) return;
+      if (!["INITIAL_SESSION", "SIGNED_IN", "TOKEN_REFRESHED", "USER_UPDATED"].includes(event)) return;
       // Login/cadastro em andamento cuidam da publicação (com validação de
       // papel); restauração em andamento idem. TOKEN_REFRESHED/USER_UPDATED
       // sempre republicam se papel/vínculo mudaram (assinatura deduplica).
       if (authFlowInFlight > 0 && (event === "SIGNED_IN" || event === "INITIAL_SESSION")) return;
-      if (suppressedUserId && session.user.id === suppressedUserId && event !== "PASSWORD_RECOVERY") return;
+      if (suppressedUserId && session.user.id === suppressedUserId) return;
       if (event === "INITIAL_SESSION" && (restorePromise || currentAccount)) return;
       const generation = authGeneration;
       const attempt = ++publishAttempt;
@@ -184,20 +328,24 @@
   }
 
   async function publishFromUser(user, generation, attempt) {
+    if (recoveryMode) return null;
     const client = await getClient();
+    if (recoveryMode) return null;
     let profile;
     try {
       profile = await profileFor(client, user);
     } catch (error) {
       // Perfil ausente/papel inválido é permanente: manter a sessão só
-      // deixaria o app preso fora da tela de login e sem avisos.
-      if (error?.sfPermanent && generation === authGeneration && attempt === publishAttempt) {
+      // deixaria o app preso fora da tela de login e sem avisos. Em
+      // recuperação, porém, a sessão do link é preservada para a troca.
+      if (error?.sfPermanent && !recoveryMode &&
+          generation === authGeneration && attempt === publishAttempt) {
         try { await client.auth.signOut({ scope: "local" }); } catch { /* limpa abaixo */ }
         if (generation === authGeneration) clearAccount();
       }
       throw error;
     }
-    if (generation !== authGeneration || attempt !== publishAttempt) return null; // conta substituída
+    if (recoveryMode || generation !== authGeneration || attempt !== publishAttempt) return null; // gate ou conta substituída
     return publishAccount(accountFrom(user, profile));
   }
 
@@ -277,6 +425,10 @@
           throw new Error("O acesso foi substituído por outra sessão. Tente novamente.");
         }
         publishAttempt += 1; // invalida publicações pendentes de eventos antigos
+        // Login manual validado (credenciais + perfil): quem desistiu da
+        // recuperação entra normalmente e o gate/hash são limpos. Se o
+        // login falhar, o gate e a sessão do link continuam valendo.
+        clearRecoveryMode();
         // Publica SF_AUTH_USER (id = auth uid) e dispara "sf:authenticated"
         // também no login manual, igual à restauração de sessão.
         return publishAccount(accountFrom(data.user, profile));
@@ -355,14 +507,44 @@
   }
 
   async function updatePassword(password) {
-    const client = await getClient();
+    // Sem o gate, esta função viraria troca de senha de qualquer sessão
+    // restaurada; ela só existe para a sessão do link de recuperação.
+    if (!recoveryMode) {
+      throw new Error("A nova senha só pode ser definida pelo link de recuperação enviado ao seu e-mail. Solicite um novo link ou entre normalmente com a senha atual.");
+    }
     if (!password || password.length < 8) throw new Error("A nova senha precisa ter pelo menos 8 caracteres.");
-    const { data } = await client.auth.getSession();
+    // Criar o cliente faz o detectSessionInUrl processar o link, caso a
+    // restauração ainda não tenha rodado; getSession aguarda essa etapa.
+    const client = await getClient();
+    const { data, error: sessionError } = await client.auth.getSession();
+    if (sessionError) {
+      throw new Error("Não foi possível confirmar o link de recuperação. Verifique a conexão e tente novamente pelo mesmo link.");
+    }
     if (!data?.session?.user) {
       throw new Error("O link de recuperação expirou ou já foi usado. Solicite um novo e-mail de recuperação.");
     }
     const { error } = await client.auth.updateUser({ password });
     if (error) throw new Error(error.message || "Não foi possível atualizar a senha.");
+    // Senha trocada: a sessão do link morre aqui e o próximo acesso exige
+    // login novo com a senha recém-criada.
+    authGeneration += 1;
+    publishAttempt += 1;
+    suppressedUserId = null;
+    let signOutError = null;
+    try {
+      const result = await client.auth.signOut({ scope: "local" });
+      signOutError = result?.error || null;
+    } catch (err) {
+      signOutError = err;
+    }
+    clearAccount(true);
+    if (signOutError) {
+      // Não limpar o gate: se a sessão local sobreviveu à falha, a
+      // restauração continua barrada até o login manual com a nova senha.
+      throw new Error("A senha foi atualizada, mas não foi possível encerrar a sessão de recuperação neste aparelho. Entre manualmente com a nova senha ou tente sair novamente antes de usar o aplicativo.");
+    }
+    clearRecoveryMode();
+    clearAccount(true);
     return true;
   }
 
@@ -382,12 +564,46 @@
     // Mesmo se a rede/CDN falhar, a UI e o Realtime precisam encerrar junto;
     // antes o erro impedia o "sf:signed-out" e o app ficava "logado" sem sessão.
     clearAccount(true);
-    if (failure) throw new Error("Falha ao encerrar a sessão no Supabase neste aparelho.");
+    if (failure) {
+      // Gate de recuperação preservado: se a sessão do link sobreviveu,
+      // ela continua sem poder ser restaurada como login comum.
+      throw new Error("Falha ao encerrar a sessão no Supabase neste aparelho.");
+    }
+    // Cancelar a recuperação saindo da conta também limpa gate e hash.
+    clearRecoveryMode();
   }
 
   async function restoreSession() {
     if (!configured()) return null;
     if (restorePromise) return restorePromise;
+    // Reconfere a URL: o gate precisa estar ligado antes de qualquer
+    // publicação, mesmo se o hash só apareceu depois deste script rodar.
+    syncRecoveryModeFromUrl(false);
+    if (recoveryMode) {
+      const generation = authGeneration;
+      restorePromise = (async () => {
+        try {
+          // Criar o cliente + getSession faz o detectSessionInUrl
+          // processar o link (e disparar PASSWORD_RECOVERY) sem publicar
+          // conta, consultar perfil ou ligar Realtime de dados.
+          const client = await getClient();
+          const { error } = await client.auth.getSession();
+          if (error) throw error;
+        } catch (error) {
+          console.warn("Recuperação de senha Santa Força não confirmada:", error?.message || error);
+        }
+        // Login manual/logout durante a confirmação assumem o desfecho.
+        if (generation !== authGeneration || authFlowInFlight > 0 || !recoveryMode) {
+          return currentAccount;
+        }
+        if (currentAccount || publishedSignature) clearAccount();
+        // Reload no meio da troca: sem PASSWORD_RECOVERY novo, é este
+        // aviso (uma vez) que reabre a tela de nova senha.
+        dispatchPasswordRecovery();
+        return null;
+      })().finally(() => { restorePromise = null; });
+      return restorePromise;
+    }
     const generation = authGeneration;
     const attempt = ++publishAttempt;
     restorePromise = (async () => {
@@ -399,6 +615,11 @@
           const { data, error } = await client.auth.getSession();
           if (error) throw error;
           if (generation !== authGeneration || attempt !== publishAttempt) return currentAccount;
+          syncRecoveryModeFromUrl(false);
+          if (recoveryMode) {
+            if (currentAccount || publishedSignature) clearAccount();
+            return null;
+          }
           if (!data?.session?.user) {
             if (currentAccount) clearAccount(); // sessão sumiu/expirou: UI acompanha
             return null;
@@ -406,9 +627,11 @@
           if (suppressedUserId && data.session.user.id === suppressedUserId) return null;
           const profile = await profileFor(client, data.session.user);
           if (generation !== authGeneration || attempt !== publishAttempt) return currentAccount;
+          if (recoveryMode) return null;
           return publishAccount(accountFrom(data.session.user, profile));
         } catch (err) {
           if (generation !== authGeneration || attempt !== publishAttempt) return currentAccount;
+          if (recoveryMode) return null;
           if (err?.sfPermanent) {
             // Sessão válida mas sem perfil/papel: encerra localmente para a
             // tela de login voltar, em vez de prender o usuário fora do app.
@@ -437,6 +660,9 @@
   window.SF_AUTH = Object.freeze({
     isConfigured: configured, getClient: getClientForApp, signIn, signUpAthlete,
     resetPassword, updatePassword, signOut, restoreSession,
+    // A UI pode consultar no load (ex.: reload no meio da troca, quando o
+    // evento já passou) em vez de depender só de "sf:password-recovery".
+    isPasswordRecovery: () => recoveryMode,
     getCurrentAccount: () => currentAccount
   });
 

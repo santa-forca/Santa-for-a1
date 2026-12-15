@@ -73,7 +73,7 @@ global.SF_DATA={
     if(opts.limit!=null)rows=rows.slice(offset,offset+opts.limit);
     else if(offset)rows=rows.slice(offset);
     return rows.map(r=>({...r}))},
-  async upsert(table,row){this._net();if(failTables.has(table)){const e=new Error('recusado '+table);e.code='42501';throw e}if(table==='training_plans'&&failPlans){const e=new Error('permission denied');e.code='42501';throw e}
+  async upsert(table,row){this._net();if(failTables.has(table)){const e=new Error('recusado '+table);e.code='42501';throw e}if(table==='exercise_library'&&failExerciseInsert){const e=new Error('upsert recusado');e.code='42501';throw e}if(table==='training_plans'&&failPlans){const e=new Error('permission denied');e.code='42501';throw e}
     const i=tables[table].findIndex(r=>r.id===row.id);if(i>=0)tables[table][i]={...row};else tables[table].push({...row});return[row]},
   async insert(table,row){this._net();if(table==='exercise_library'&&failExerciseInsert){const e=new Error('insert recusado');e.code='42501';throw e}tables[table].push({...row});return[row]},
   async update(table,id,changes){this._net();const r=tables[table].find(x=>x.id===id);if(!r){const e=new Error('no rows');e.code='SF_NO_ROWS';throw e}Object.assign(r,changes);return{...r}},
@@ -222,8 +222,13 @@ async function clickAction(action,dataset={}){const b={dataset:{sfAction:action,
   const removedBefore=removedFiles.length;
   await submit('exercise',{name:'Teste órfão',modality:'Basquete',category:'Drible',duration:'10 min',positions:'Todas',description:'desc',videoUrl:'https://exemplo.com/v',videoFile:{name:'orfao.mp4',size:1000,type:'video/mp4'}});
   failExerciseInsert=false;
-  assert.strictEqual(tables.exercise_library.length,exBefore,'insert falhou, exercício não salva');
-  assert(removedFiles.slice(removedBefore).includes('exercise-videos/fake-orfao.mp4'),'arquivo removido após insert falhar (sem órfão)');
+  assert.strictEqual(tables.exercise_library.length,exBefore,'gravação falhou, exercício não salva');
+  assert(!removedFiles.slice(removedBefore).includes('exercise-videos/fake-orfao.mp4'),'vídeo fica guardado para a retentativa idempotente');
+  const upRetry=uploadCalls;
+  await submit('exercise',{name:'Teste órfão',modality:'Basquete',category:'Drible',duration:'10 min',positions:'Todas',description:'desc',videoUrl:'https://exemplo.com/v',videoFile:{name:'orfao.mp4',size:1000,type:'video/mp4'}});
+  assert.strictEqual(tables.exercise_library.length,exBefore+1,'retentativa salva uma única vez (mesmo UUID)');
+  assert.strictEqual(uploadCalls,upRetry,'retentativa reaproveita o vídeo já enviado, sem duplicar upload');
+  tables.exercise_library=tables.exercise_library.filter(x=>x.name!=='Teste órfão');
   await submit('exercise',{name:'Teste HTTPS',modality:'Basquete',category:'Drible',duration:'10 min',positions:'Todas',description:'desc',videoUrl:'https://exemplo.com/v',videoFile:{name:'',size:0,type:''}});
   assert.strictEqual(tables.exercise_library.length,exBefore+1,'exercício https salva');
   console.log('6d exercícios OK');

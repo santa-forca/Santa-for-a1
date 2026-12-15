@@ -386,12 +386,16 @@
    *   supabase_realtime, rede), tenta de novo com espera crescente e, ao
    *   esgotar maxInitialAttempts, REJEITA com erro visível — antes ela
    *   resolvia na hora e a falha ficava silenciosa.
-   * - Depois de conectado, CHANNEL_ERROR/TIMED_OUT/CLOSED disparam
-   *   reconexão automática com backoff (1s, 2s, 4s... até 30s). Ao
-   *   reconectar, callback recebe { eventType: "RECONNECTED", table } para
-   *   quem chama recarregar a lista e não perder mudanças do período
-   *   offline. Falhas também vão para options.onError/onStatus, para o
-   *   console e para o evento window "sf:realtime-status".
+   * - Na primeira conexão, callback recebe uma única vez
+   *   { eventType: "SUBSCRIBED", table } para quem chama recarregar a
+   *   lista e fechar a janela entre a carga inicial e a assinatura (sem
+   *   tratar como registro novo/toast). Depois de conectado,
+   *   CHANNEL_ERROR/TIMED_OUT/CLOSED disparam reconexão automática com
+   *   backoff (1s, 2s, 4s... até 30s). Ao reconectar, callback recebe
+   *   { eventType: "RECONNECTED", table } para quem chama recarregar a
+   *   lista e não perder mudanças do período offline. Falhas também vão
+   *   para options.onError/onStatus, para o console e para o evento
+   *   window "sf:realtime-status".
    * - options: { events?: ["INSERT"|"UPDATE"|"DELETE"|"*"], onStatus?,
    *              onError?, maxInitialAttempts?, retryDelaysMs?,
    *              subscribeTimeoutMs? }
@@ -405,6 +409,7 @@
       let stopped = false;
       let settled = false;
       let everSubscribed = false;
+      let channelSubscribed = false; // SUBSCRIBED duplicado do mesmo canal é ignorado
       let attempt = 0;      // conexões tentadas antes do primeiro SUBSCRIBED
       let retryStreak = 0;  // falhas seguidas, para o backoff da reconexão
       let events = ["*"];
@@ -452,6 +457,7 @@
       function unsubscribe() {
         if (stopped) return;
         stopped = true;
+        channelSubscribed = false;
         attemptSeq += 1; // invalida callbacks de status ainda em voo
         clearTimers();
         dropChannel();
@@ -466,6 +472,7 @@
 
       function failAttempt(error, status) {
         if (stopped) return;
+        channelSubscribed = false;
         clearTimers();
         dropChannel();
         notifyStatus(status, error);
@@ -553,6 +560,8 @@
           myChannel.subscribe((status, cause) => {
             if (stopped || channel !== myChannel) return; // canal antigo/stale
             if (status === "SUBSCRIBED") {
+              if (channelSubscribed) return; // status repetido: não duplicar refresh
+              channelSubscribed = true;
               clearTimers();
               const reconnected = everSubscribed;
               everSubscribed = true;
@@ -560,9 +569,12 @@
               retryStreak = 0;
               notifyStatus("SUBSCRIBED", null);
               if (!settled) { settled = true; resolveFirst(unsubscribe); }
-              if (reconnected) {
-                deliver({ eventType: "RECONNECTED", schema: "public", table, new: {}, old: {}, errors: null });
-              }
+              // Primeira conexão: SUBSCRIBED (uma vez) fecha a janela entre
+              // a carga inicial e a assinatura. Reconexões: RECONNECTED.
+              deliver({
+                eventType: reconnected ? "RECONNECTED" : "SUBSCRIBED",
+                schema: "public", table, new: {}, old: {}, errors: null
+              });
             } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
               attemptSeq += 1;
               failAttempt(realtimeError(status, cause), status);

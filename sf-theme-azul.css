@@ -520,8 +520,8 @@ th, td, .roster-row { border-bottom-color: rgba(74, 163, 255, 0.18) !important; 
 td{overflow-wrap:anywhere}
 input::placeholder,textarea::placeholder{color:#a9bcd2!important}
 .primary-btn:hover{color:#04101e!important}
-.dashboard-stat-card>span,.stat-card span{font-size:9px!important}
-.bottom-nav button small{font-size:9px!important}
+.dashboard-stat-card>span,.stat-card span{font-size:11px!important}
+.bottom-nav button small{font-size:11px!important}
 
 /* Logo encaixada perfeitamente no círculo (topo, login e perfil) */
 .brand-mark, .brand-mark.small, .login-emblem {

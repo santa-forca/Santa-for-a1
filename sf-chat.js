@@ -4,12 +4,20 @@
  * individual atleta <-> ADM (criada/validada no servidor pela RPC
  * sf_ensure_direct_conversation; ver MIGRACAO-CHAT-REAL.sql).
  *
- * Sem demonstração: histórico, envio e anexos vivem no Supabase
+ * Conta real: histórico, envio e anexos vivem no Supabase
  * (public.messages + bucket privado sf-chat-media). Se o envio falhar, a
  * mensagem NÃO aparece na tela e o texto/anexo ficam no campo para tentar
- * de novo. Mensagem nova chega por Realtime (SF_DATA.subscribe em
+ * de novo — com o MESMO id de cliente (pendingId por conversa), para a
+ * tentativa repetida não duplicar a mensagem nem o anexo no servidor.
+ * Mensagem nova chega por Realtime (SF_DATA.subscribe em
  * public.messages, filtrado pela RLS) com o app aberto; ao reabrir, o
  * histórico é recarregado do servidor.
+ *
+ * Demonstração (conta fictícia, sem servidor): chat SOMENTE LEITURA com
+ * mensagens de exemplo rotuladas "(exemplo)" no grupo e na conversa com a
+ * Administração. Nada é enviado, nenhuma RPC/rede/localStorage/badge é
+ * tocado na demo; campo, anexo e envio ficam desligados com aviso claro.
+ * Ao sair da demonstração (sf:signed-out) os exemplos são apagados.
  *
  * Não lidas: o cursor last_read (created_at+id da última mensagem vista)
  * e os rascunhos ficam no localStorage DESTE aparelho, por conta+conversa
@@ -34,6 +42,50 @@
     "image/webp": [".webp"], "image/gif": [".gif"],
     "application/pdf": [".pdf"], "text/plain": [".txt"]
   };
+
+  /* ---------- demonstração somente leitura (exemplos fictícios) ----------
+     IDs próprios da demo (nunca os do servidor): sair da demonstração ou
+     entrar numa conta real apaga tudo isto da memória. Os horários são
+     relativos ao momento de entrar, para o separador dizer "HOJE" sem
+     fingir uma data real; o conteúdo é constante e rotulado "(exemplo)". */
+  const DEMO_GROUP_ID = "demo-grupo-exemplo";
+  const DEMO_DIRECT_ID = "demo-direct-exemplo";
+  const DEMO_ADMIN_ID = "demo-administracao-exemplo";
+  const DEMO_ATHLETE_ID = "demo-atleta-exemplo";
+  const DEMO_SELF_ID = "demonstracao"; // id da conta fictícia (sf-demo.js)
+  const DEMO_TOAST = "Demonstração somente leitura: nada é enviado. " +
+    "Entre com sua conta para conversar de verdade.";
+  const DEMO_PROFILES = [
+    { user_id: DEMO_ADMIN_ID, display_name: "Administração (exemplo)", role: "admin" },
+    { user_id: DEMO_ATHLETE_ID, display_name: "Atleta (exemplo)", role: "student" },
+    { user_id: DEMO_SELF_ID, display_name: "Você (exemplo)", role: "student" }
+  ];
+  /* minutesAgo: só para ordenar/exibir como conversa de hoje. */
+  const DEMO_MESSAGES = [
+    { id: "demo-msg-grupo-1", conversation_id: DEMO_GROUP_ID, sender_id: DEMO_ADMIN_ID,
+      minutesAgo: 95, body: "Boa tarde, equipe! (exemplo) Treino hoje às 19h, não atrasem. 🏀" },
+    { id: "demo-msg-grupo-2", conversation_id: DEMO_GROUP_ID, sender_id: DEMO_ATHLETE_ID,
+      minutesAgo: 90, body: "Presença confirmada! (exemplo)" },
+    { id: "demo-msg-grupo-3", conversation_id: DEMO_GROUP_ID, sender_id: DEMO_SELF_ID,
+      minutesAgo: 85, body: "Chego um pouco antes pra ajudar a montar a quadra. (exemplo)" },
+    { id: "demo-msg-grupo-4", conversation_id: DEMO_GROUP_ID, sender_id: DEMO_ADMIN_ID,
+      minutesAgo: 80, body: "Perfeito. Em 4 dias tem jogo, conto com todos. (exemplo)" },
+    { id: "demo-msg-direct-1", conversation_id: DEMO_DIRECT_ID, sender_id: DEMO_ADMIN_ID,
+      minutesAgo: 60, body: "Olá! (exemplo) Esta é a conversa individual com a administração: " +
+        "só você e a ADM veem o que é dito aqui." },
+    { id: "demo-msg-direct-2", conversation_id: DEMO_DIRECT_ID, sender_id: DEMO_SELF_ID,
+      minutesAgo: 55, body: "Entendi, obrigado! (exemplo)" },
+    { id: "demo-msg-direct-3", conversation_id: DEMO_DIRECT_ID, sender_id: DEMO_ADMIN_ID,
+      minutesAgo: 50, body: "Na demonstração esta conversa é só de leitura e nada é enviado. " +
+        "Com sua conta de atleta, você fala com a administração por aqui. (exemplo)" }
+  ];
+  function buildDemoMessages(now = Date.now()) {
+    return DEMO_MESSAGES.map(({ minutesAgo, ...m }) => ({
+      ...m, attachment_path: null, attachment_mime: null, attachment_name: null,
+      created_at: new Date(now - minutesAgo * 60000).toISOString(),
+      edited_at: null, deleted_at: null
+    }));
+  }
 
   /* ---------- helpers puros (testáveis sem DOM) ---------- */
   function displayName(profile, fallback) {
@@ -151,7 +203,8 @@
     return `${action}: ${msg}`;
   }
 
-  const testApi = { GROUP_ID, displayName, sortMessages, mergeMessage,
+  const testApi = { GROUP_ID, DEMO_GROUP_ID, DEMO_DIRECT_ID, DEMO_ADMIN_ID,
+    buildDemoMessages, displayName, sortMessages, mergeMessage,
     applyRealtimeEvent, attachmentMime, validateAttachment, isMissingBackend,
     cmpCursor, isAfterCursor, replaceHistory, otherFromDirectKey, badgeText,
     validCursor };
@@ -181,10 +234,14 @@
     else console.warn("[chat]", msg);
   };
   const account = () => window.SF_AUTH_USER || null;
-  const isAdmin = () => account()?.role === "admin";
+  const isAdmin = () => account()?.role === "admin" && !account()?.demo;
+  /* Demo vale pela conta fictícia OU pelo estado semeado (transições):
+     em nenhum dos dois casos o chat toca rede, RPC ou localStorage. */
+  const isDemo = () => !!account()?.demo || state.demoActive;
 
   const state = {
     startedFor: null,       // uid para o qual o chat foi iniciado
+    demoActive: false,      // exemplos da demonstração semeados em memória
     mode: "group",          // 'group' | 'direct-list' | 'direct'
     conversationId: GROUP_ID,
     conversationTitle: "Grupo geral",
@@ -211,6 +268,11 @@
     loadError: "",
     realtimeOk: null,       // null = ligando, true/false
     unsubscribe: null,
+    realtimeSubscribing: false, // assinatura inicial em andamento
+    realtimeRetryTimer: null,   // retry da assinatura inicial que falhou
+    realtimeRetryDelay: 5000,   // backoff 5s -> 10s -> ... -> 60s
+    realtimeGeneration: 0,      // invalida assinatura de sessão anterior
+    pendingIds: new Map(),  // conv -> {id, fingerprint} do envio em aberto
     signedUrls: new Map()   // path -> {url, at}
   };
 
@@ -228,13 +290,16 @@
       min-width:20px;height:20px;display:inline-flex;align-items:center;justify-content:center;
       font-size:11px;padding:0 6px}
     .sf-chat-status{padding:8px 12px;font-size:11px;color:#9db8d8}
+    .sf-demo-banner{border:1px dashed #4f96f4;background:#0d1b30;color:#dbeafe;
+      border-radius:12px;padding:10px 12px;font-size:12px;line-height:1.5;margin:0 0 4px}
+    .sf-demo-banner b{display:block;color:#93c5fd;letter-spacing:.04em}
     .sf-chat-chip{display:flex;align-items:center;gap:8px;margin:0 10px 8px;padding:8px 10px;
       border:1px solid #25456d;border-radius:10px;background:#12161d;color:#dbeafe;font-size:12px}
     .sf-chat-chip button{margin-left:auto;background:none;border:0;color:#93c5fd;cursor:pointer}
     .sf-chat-more{display:block;margin:4px auto 10px;background:#12161d;color:#93c5fd;
       border:1px solid #25456d;border-radius:20px;padding:7px 14px;cursor:pointer;font-size:12px}
     .sf-chat-nav-badge{position:absolute;top:2px;right:calc(50% - 20px);background:#2563eb;
-      color:#fff;border-radius:20px;min-width:17px;height:17px;font-size:9px;
+      color:#fff;border-radius:20px;min-width:17px;height:17px;font-size:11px;
       display:inline-flex;align-items:center;justify-content:center;padding:0 4px}
     .sf-tab-unread{background:#2563eb;color:#fff;border-radius:20px;min-width:18px;
       height:18px;display:inline-flex;align-items:center;justify-content:center;
@@ -246,6 +311,19 @@
   chip.className = "sf-chat-chip";
   chip.hidden = true;
   els.form.parentNode.insertBefore(chip, els.form);
+
+  /* Banner claro da demonstração (grupo, lista e direct de exemplo). */
+  function demoBanner() {
+    const el = document.createElement("div");
+    el.className = "sf-demo-banner";
+    const b = document.createElement("b");
+    b.textContent = "DEMONSTRAÇÃO · CHAT DE EXEMPLO";
+    const span = document.createElement("span");
+    span.textContent = "Mensagens fictícias, somente leitura: nada é enviado " +
+      "ao servidor. Entre com sua conta para conversar de verdade.";
+    el.append(b, span);
+    return el;
+  }
 
   /* ---------- Supabase ---------- */
   async function client() {
@@ -314,12 +392,12 @@
     });
   }
   function persistLastRead() {
-    if (!state.startedFor) return;
+    if (!state.startedFor || isDemo()) return;
     writeLocalJson(lastReadKey(state.startedFor),
       Object.fromEntries(state.lastReadByConv));
   }
   function persistDrafts() {
-    if (!state.startedFor) return;
+    if (!state.startedFor || isDemo()) return;
     writeLocalJson(draftsKey(state.startedFor),
       Object.fromEntries(state.draftsByConv));
   }
@@ -469,6 +547,11 @@
     if (els.foot) els.foot.textContent = text;
   }
   function refreshStatus() {
+    if (isDemo()) {
+      setStatus("Demonstração · somente leitura · nada é enviado ao servidor");
+      return;
+    }
+    if (!account()) { setStatus("Entre com sua conta para usar o chat."); return; }
     if (state.loadError) { setStatus(state.loadError); return; }
     if (state.realtimeOk === true) setStatus("Online · mensagens salvas no servidor");
     else if (state.realtimeOk === false) {
@@ -487,7 +570,8 @@
     el.textContent = count ? badgeText(count) : "";
   }
   function renderBadge() {
-    const total = totalUnread();
+    /* Demo/sem conta: badge nenhum (exemplo não é mensagem não lida). */
+    const total = isDemo() || !account() ? 0 : totalUnread();
     const muted = chatNotifyMuted();
     /* Toggle "Mensagens do chat" vale para TODOS os badges: botão
        flutuante, navegação e abas (a contagem continua existindo e
@@ -510,7 +594,7 @@
         badge.className = "sf-tab-unread";
         btn.append(badge);
       }
-      const count = btn.dataset.chatTab === "group"
+      const count = !total ? 0 : btn.dataset.chatTab === "group"
         ? (state.unreadByConv.get(GROUP_ID) || 0)
         : [...state.unreadByConv.entries()]
             .filter(([id]) => id !== GROUP_ID)
@@ -522,6 +606,7 @@
      persiste o cursor. Sem mensagem conhecida, não inventa cursor:
      a contagem do servidor decide (conversa vazia = 0). */
   function markRead(conversationId, upToMessage) {
+    if (isDemo()) return; // exemplo não gera cursor nem badge
     const list = state.messagesByConv.get(conversationId) || [];
     const latest = upToMessage || list[list.length - 1];
     const cursor = validCursor(latest);
@@ -626,10 +711,12 @@
     if (state.mode === "direct-list") { box.hidden = true; return; }
     box.hidden = false;
 
+    if (isDemo()) box.append(demoBanner());
     const title = document.createElement("div");
     title.className = "chat-date";
-    title.textContent = state.mode === "group" ? "GRUPO GERAL" :
-      state.conversationTitle.toUpperCase();
+    title.textContent = state.mode === "group"
+      ? (isDemo() ? "GRUPO GERAL (EXEMPLO)" : "GRUPO GERAL")
+      : state.conversationTitle.toUpperCase();
     box.append(title);
 
     if (state.loading && !(state.messagesByConv.get(state.conversationId) || []).length) {
@@ -670,8 +757,11 @@
     if (!visible.length) {
       const el = document.createElement("div");
       el.className = "chat-empty";
-      el.textContent = q ? "Nenhuma mensagem carregada corresponde à busca." :
-        (state.mode === "group"
+      el.textContent = q
+        ? (isDemo() ? "Nenhuma mensagem de exemplo corresponde à busca."
+                    : "Nenhuma mensagem carregada corresponde à busca.")
+        : isDemo() ? "Nenhuma mensagem de exemplo aqui."
+        : (state.mode === "group"
           ? "Nenhuma mensagem no grupo ainda. Escreva a primeira."
           : "Nenhuma mensagem nesta conversa ainda.");
       box.append(el);
@@ -688,7 +778,8 @@
       }
       const mine = m.sender_id === account()?.id;
       const profile = state.profiles.get(m.sender_id);
-      const author = mine ? "Você" : displayName(profile);
+      const author = mine ? (isDemo() ? "Você (exemplo)" : "Você")
+        : displayName(profile);
       const article = document.createElement("article");
       article.className = "chat-message" + (mine ? " mine" : "");
       article.dataset.messageId = m.id;
@@ -710,7 +801,7 @@
       if (m.deleted_at) p.style.fontStyle = "italic";
       bubble.append(p);
       renderAttachment(bubble, m);
-      if (mine && !m.deleted_at) {
+      if (mine && !m.deleted_at && !isDemo()) {
         const actions = document.createElement("div");
         actions.className = "chat-message-actions";
         const edit = document.createElement("button");
@@ -739,6 +830,37 @@
   function renderDirectList() {
     const list = els.directList;
     list.innerHTML = "";
+    if (isDemo()) {
+      /* Conversas da demo: só a Administração (exemplo), sem RPC/rede,
+         sem badge; a busca filtra o exemplo pelo nome. */
+      list.append(demoBanner());
+      const hint = document.createElement("p");
+      hint.className = "form-hint";
+      hint.textContent = "Conversa individual de exemplo, somente leitura. " +
+        "Com sua conta, você fala com a administração por aqui.";
+      list.append(hint);
+      const q = String(els.search?.value || "").trim().toLowerCase();
+      const name = "Administração (exemplo)";
+      if (q && !name.toLowerCase().includes(q)) {
+        const el = document.createElement("div");
+        el.className = "empty-state";
+        el.textContent = "Nenhuma conversa de exemplo corresponde à busca.";
+        list.append(el); return;
+      }
+      const btn = document.createElement("button");
+      btn.type = "button"; btn.className = "sf-direct-item";
+      const avatar = document.createElement("span");
+      avatar.className = "chat-avatar"; avatar.textContent = "A";
+      const texts = document.createElement("span");
+      const b = document.createElement("b"); b.textContent = name;
+      const small = document.createElement("small");
+      small.textContent = "Administrador · conversa de exemplo · somente leitura";
+      texts.append(b, small);
+      btn.append(avatar, texts);
+      btn.onclick = () => openDirect(DEMO_ADMIN_ID);
+      list.append(btn);
+      return;
+    }
     const hint = document.createElement("p");
     hint.className = "form-hint";
     hint.textContent = isAdmin()
@@ -799,17 +921,36 @@
       b.classList.toggle("active",
         (b.dataset.chatTab === "group") === (state.mode === "group")));
     els.directList.hidden = state.mode !== "direct-list";
-    const composing = state.mode !== "direct-list";
+    const demo = isDemo();
+    const acc = account();
+    /* Demo e sem conta: campo, anexo e envio desligados de verdade. */
+    const composing = state.mode !== "direct-list" && !!acc && !demo;
     els.input.disabled = !composing;
     els.attach.disabled = !composing;
-    els.input.placeholder = state.mode === "group" ? "Escreva para o grupo..." :
-      state.mode === "direct" ? `Mensagem para ${state.conversationTitle}...` :
-        "Escolha uma conversa acima";
-    if (els.headTitle) els.headTitle.textContent = "Chat Santa Força";
+    const submit = els.form.querySelector('button[type="submit"]');
+    if (submit) submit.disabled = !composing || state.sending;
+    els.input.placeholder = demo
+      ? "Demonstração somente leitura — mensagens de exemplo"
+      : !acc ? "Entre com sua conta para usar o chat"
+      : state.mode === "group" ? "Escreva para o grupo..." :
+        state.mode === "direct" ? `Mensagem para ${state.conversationTitle}...` :
+          "Escolha uma conversa acima";
+    if (els.search) {
+      els.search.placeholder = demo
+        ? "Buscar nas mensagens de exemplo"
+        : "Buscar conversa ou mensagem carregada";
+    }
+    if (els.headTitle) {
+      els.headTitle.textContent = demo
+        ? "Chat Santa Força (demonstração)" : "Chat Santa Força";
+    }
     if (els.headSub) {
-      els.headSub.textContent = state.mode === "group" ? "Grupo geral do time" :
-        state.mode === "direct" ? `Conversa com ${state.conversationTitle}` :
-          "Conversas individuais";
+      els.headSub.textContent = demo
+        ? "Demonstração · chat de exemplo (somente leitura)"
+        : !acc ? "Entre com sua conta"
+        : state.mode === "group" ? "Grupo geral do time" :
+          state.mode === "direct" ? `Conversa com ${state.conversationTitle}` :
+            "Conversas individuais";
     }
     if (state.mode === "direct-list") renderDirectList();
     renderMessages(opts);
@@ -819,20 +960,21 @@
 
   /* ---------- rascunhos por conversa ---------- */
   function saveDraft() {
-    if (state.mode === "direct-list" || state.editingId) return;
+    if (isDemo() || state.mode === "direct-list" || state.editingId) return;
     const text = els.input.value;
     if (text) state.draftsByConv.set(state.conversationId, text);
     else state.draftsByConv.delete(state.conversationId);
     persistDrafts();
   }
   function restoreDraft() {
-    els.input.value = state.mode === "direct-list" ? "" :
+    els.input.value = isDemo() || state.mode === "direct-list" ? "" :
       (state.draftsByConv.get(state.conversationId) || "");
     renderChip();
   }
   /* Sai da conversa atual sem perder nada: rascunho fica guardado na
      conversa dele e edição em andamento fica guardada na mensagem. */
   function leaveConversation() {
+    if (isDemo()) return; // nada a guardar: sem rascunho nem edição na demo
     if (state.editingId) {
       state.editDrafts.set(state.editingId, els.input.value);
       cancelEdit();
@@ -843,6 +985,7 @@
 
   /* ---------- navegação entre conversas ---------- */
   async function refreshCurrent() {
+    if (isDemo()) { render(); return; } // exemplo já está em memória
     if (state.mode === "direct-list") {
       state.loading = true; render();
       try {
@@ -876,7 +1019,7 @@
      aberta, para apagadas/contagens das outras não ficarem velhas. */
   let refreshingAll = false;
   async function refreshAll() {
-    if (refreshingAll || !state.startedFor) return;
+    if (refreshingAll || !state.startedFor || isDemo()) return;
     refreshingAll = true;
     try {
       await discoverConversations().catch(() => {});
@@ -913,23 +1056,38 @@
   }
 
   function openGroup() {
+    if (account()?.demo && !state.demoActive) startDemo();
     leaveConversation();
     state.mode = "group";
-    state.conversationId = GROUP_ID;
-    state.conversationTitle = "Grupo geral";
+    state.conversationId = isDemo() ? DEMO_GROUP_ID : GROUP_ID;
+    state.conversationTitle = isDemo() ? "Grupo geral (exemplo)" : "Grupo geral";
     state.otherUserId = null;
     restoreDraft();
     render({ scroll: "bottom" });
-    refreshCurrent();
+    if (!isDemo()) refreshCurrent();
   }
   function openDirectList() {
+    if (account()?.demo && !state.demoActive) startDemo();
     leaveConversation();
     state.mode = "direct-list";
     restoreDraft();
     render();
-    refreshCurrent();
+    if (!isDemo()) refreshCurrent();
   }
   async function openDirect(otherUserId) {
+    if (account()?.demo && !state.demoActive) startDemo();
+    if (isDemo()) {
+      /* Direct de exemplo: abre da memória, sem RPC/rede/localStorage. */
+      if (otherUserId !== DEMO_ADMIN_ID) { toast(DEMO_TOAST); return; }
+      state.mode = "direct";
+      state.conversationId = DEMO_DIRECT_ID;
+      state.otherUserId = DEMO_ADMIN_ID;
+      state.conversationTitle = "Administração (exemplo)";
+      state.loadError = "";
+      restoreDraft();
+      render({ scroll: "bottom" });
+      return;
+    }
     leaveConversation();
     state.loading = true; render();
     try {
@@ -956,7 +1114,7 @@
 
   /* ---------- enviar / editar / excluir ---------- */
   function pendingFile() {
-    return state.mode === "direct-list" ? null :
+    return isDemo() || state.mode === "direct-list" ? null :
       (state.filesByConv.get(state.conversationId) || null);
   }
   function renderChip() {
@@ -981,6 +1139,7 @@
     if (submit) submit.textContent = "➤";
   }
   function beginEdit(message) {
+    if (isDemo()) { toast(DEMO_TOAST); return; }
     /* O rascunho da conversa é guardado antes e volta depois da edição;
        o anexo aguardando envio também não é descartado. */
     if (state.editingId && state.editingId !== message.id) {
@@ -998,6 +1157,7 @@
     toast("Edite o texto e confirme no botão de envio.");
   }
   async function deleteMessage(message) {
+    if (isDemo()) { toast(DEMO_TOAST); return; }
     const confirmFn = typeof window.sfConfirm === "function"
       ? window.sfConfirm : msg => Promise.resolve(window.confirm(msg));
     if (!(await confirmFn("Excluir esta mensagem para todos?"))) return;
@@ -1024,37 +1184,95 @@
     const clean = String(name || "arquivo").replace(/[^a-zA-Z0-9._-]/g, "_").slice(-80);
     return clean || "arquivo";
   }
+  /* UUID v4 de verdade sempre: o id vai para a coluna uuid do servidor. */
   function newId() {
-    try { return crypto.randomUUID(); } catch {
-      return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
-    }
+    try { return crypto.randomUUID(); } catch { /* contexto sem randomUUID */ }
+    const bytes = new Uint8Array(16);
+    try { crypto.getRandomValues(bytes); }
+    catch { for (let i = 0; i < 16; i++) bytes[i] = Math.floor(Math.random() * 256); }
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = [...bytes].map(b => b.toString(16).padStart(2, "0")).join("");
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-` +
+      `${hex.slice(16, 20)}-${hex.slice(20)}`;
   }
 
-  async function sendMessage(text, conversationId, file) {
+  /* Idempotência do envio: pendingId por conversa, estável enquanto o
+     rascunho (texto+anexo) for o mesmo; só é limpo após sucesso. Se a
+     pessoa mudar o texto/anexo depois de uma falha, é outro rascunho e
+     ganha outro id — a tentativa anterior, se tiver chegado ao servidor,
+     continua sendo aquela mensagem, sem ser reescrita em silêncio. */
+  function pendingMessageId(conversationId, text, file) {
+    const fingerprint = [text, file?.name || "", file?.size || 0,
+      file?.lastModified || 0, file?.type || ""].join("\n");
+    const pending = state.pendingIds.get(conversationId);
+    if (pending && pending.fingerprint === fingerprint) return pending.id;
+    const id = newId();
+    state.pendingIds.set(conversationId, { id, fingerprint });
+    return id;
+  }
+  function clearPendingMessageId(conversationId, id) {
+    if (state.pendingIds.get(conversationId)?.id === id) {
+      state.pendingIds.delete(conversationId);
+    }
+  }
+  function isDuplicateError(error) {
+    return String(error?.code || "") === "23505" ||
+      Number(error?.statusCode || error?.status) === 409 ||
+      /duplicate key|already exists|resource already exists/i
+        .test(String(error?.message || error || ""));
+  }
+
+  /* Envio direto em public.messages (sem RPC de envio no schema): a
+     coluna id aceita o UUID do cliente (PK com default gen_random_uuid,
+     grant de INSERT + policy sender_id=auth.uid()). Repetir o insert com
+     o mesmo id cai no conflito de PK e devolve a linha que já existe —
+     nunca duplica. Upsert NÃO é usado: exigiria UPDATE das colunas do
+     payload, que o grant/policy não permitem (só body/edited_at/
+     deleted_at). Anexo: caminho determinístico derivado do id da
+     mensagem; upload repetido do mesmo rascunho encontra o arquivo já
+     lá (sem policy de UPDATE no bucket, upsert não é opção) e segue. */
+  async function sendMessage(text, conversationId, file, messageId) {
     const sb = await client();
+    const id = UUID_RE.test(String(messageId || "")) ? messageId : newId();
     let attachment = null;
     if (file) {
-      const path = `chat/${conversationId}/${account().id}/${newId()}-${safeFileName(file.name)}`;
+      const path = `chat/${conversationId}/${account().id}/${id}-${safeFileName(file.name)}`;
       const { error } = await sb.storage.from(BUCKET)
         .upload(path, file, { contentType: attachmentMime(file), upsert: false });
-      if (error) throw error;
+      if (error && !isDuplicateError(error)) throw error;
+      /* Duplicado aqui = a tentativa anterior deste mesmo rascunho já
+         subiu o anexo; o caminho determinístico aponta para ele. */
       attachment = { attachment_path: path, attachment_mime: attachmentMime(file),
         attachment_name: file.name };
     }
     const payload = {
+      id,
       conversation_id: conversationId,
       sender_id: account().id,
       body: text,
       ...(attachment || {})
     };
     const { data, error } = await sb.from("messages").insert(payload).select().single();
-    if (error) {
-      if (attachment) {
-        await sb.storage.from(BUCKET).remove([attachment.attachment_path]).catch(() => {});
+    if (!error) return data;
+    /* Falha pode ser só a resposta que se perdeu (mensagem gravada) ou o
+       conflito de PK da repetição: procura a linha pelo id e, se for
+       exatamente este envio, trata como sucesso. O anexo NÃO é removido
+       no erro — se a mensagem chegou, ele pertence a ela; se não chegou,
+       a próxima tentativa reaproveita o mesmo caminho. */
+    try {
+      const { data: existing } = await sb.from("messages")
+        .select("id,conversation_id,sender_id,body,attachment_path,attachment_mime,attachment_name,created_at,edited_at,deleted_at")
+        .eq("id", id).maybeSingle();
+      if (existing && existing.conversation_id === payload.conversation_id &&
+          existing.sender_id === payload.sender_id &&
+          existing.body === payload.body &&
+          (existing.attachment_path || null) === (payload.attachment_path || null) &&
+          !existing.deleted_at) {
+        return existing;
       }
-      throw error;
-    }
-    return data;
+    } catch { /* sem leitura agora: devolve o erro original do insert */ }
+    throw error;
   }
 
   els.input.addEventListener("input", () => {
@@ -1064,6 +1282,7 @@
 
   els.form.addEventListener("submit", async event => {
     event.preventDefault();
+    if (isDemo()) { toast(DEMO_TOAST); return; }
     if (state.sending || state.mode === "direct-list") return;
     const rawText = els.input.value;
     const text = rawText.trim();
@@ -1094,17 +1313,24 @@
       } catch (error) {
         /* Edição falhou: texto editado continua no campo para tentar de novo. */
         toast(friendlyError(error, "Não foi possível editar a mensagem"));
-      } finally { state.sending = false; }
+      } finally {
+        state.sending = false;
+        const submit = els.form.querySelector('button[type="submit"]');
+        if (submit) submit.disabled = isDemo() || !account() ||
+          state.mode === "direct-list";
+      }
       return;
     }
     const conversationId = state.conversationId;
     const file = pendingFile();
     if (!text && !file) return;
+    const messageId = pendingMessageId(conversationId, text, file);
     state.sending = true;
     const submit = els.form.querySelector('button[type="submit"]');
     if (submit) submit.disabled = true;
     try {
-      const saved = await sendMessage(text, conversationId, file);
+      const saved = await sendMessage(text, conversationId, file, messageId);
+      clearPendingMessageId(conversationId, messageId);
       const list = state.messagesByConv.get(saved.conversation_id) || [];
       state.messagesByConv.set(saved.conversation_id, mergeMessage(list, saved));
       /* Só limpa o que foi enviado: texto/anexo novos digitados durante
@@ -1128,19 +1354,25 @@
       state.loadError = "";
       render({ scroll: "bottom" });
     } catch (error) {
-      /* Nada de mensagem falsa: texto e anexo permanecem para reenviar. */
+      /* Nada de mensagem falsa: texto, anexo e pendingId permanecem —
+         reenviar repete o mesmo id e não duplica no servidor. */
       toast(friendlyError(error, "Mensagem não enviada"));
       refreshStatus();
     } finally {
       state.sending = false;
-      if (submit) submit.disabled = false;
+      if (submit) submit.disabled = isDemo() || !account() ||
+        state.mode === "direct-list";
     }
   });
 
-  els.attach.addEventListener("click", () => els.file.click());
+  els.attach.addEventListener("click", () => {
+    if (isDemo()) { toast(DEMO_TOAST); return; }
+    els.file.click();
+  });
   els.file.addEventListener("change", () => {
     const file = els.file.files?.[0];
     els.file.value = "";
+    if (isDemo()) { if (file) toast(DEMO_TOAST); return; }
     if (!file) return;
     const problem = validateAttachment(file);
     if (problem) { toast(problem); return; }
@@ -1161,7 +1393,11 @@
   /* Abrir a página do chat recarrega o histórico e marca lida somente a
      conversa aberta — e somente se ela está visível em primeiro plano. */
   const onOpenChat = () => setTimeout(() => {
-    if (account() && !account().demo && state.startedFor) {
+    if (account()?.demo) {
+      if (!state.demoActive) startDemo(); else render();
+      return;
+    }
+    if (account() && state.startedFor) {
       markReadIfViewing(state.conversationId);
       refreshCurrent();
     }
@@ -1173,9 +1409,12 @@
 
   /* ---------- Realtime ---------- */
   function onRealtime(payload) {
-    /* Reconectou: recarrega TODAS as conversas e contagens (o que chegou,
-       foi editado ou apagado enquanto estava fora não fica velho). */
-    if (payload?.eventType === "RECONNECTED") { refreshAll(); return; }
+    if (isDemo() || !state.startedFor) return;
+    /* (Re)assinou / reconectou: recarrega TODAS as conversas e contagens
+       (o que chegou, foi editado ou apagado enquanto estava fora não fica
+       velho) — em silêncio, sem toast. */
+    if (payload?.eventType === "RECONNECTED" ||
+        payload?.eventType === "SUBSCRIBED") { refreshAll(); return; }
     const row = payload?.new?.id ? payload.new : payload?.old;
     const conversationId = row?.conversation_id ||
       [...state.messagesByConv.entries()]
@@ -1215,35 +1454,92 @@
     if (conversationId === state.conversationId && state.mode !== "direct-list") render();
   }
 
+  /* Assinatura inicial: se falhar (SF_DATA já tentou as dele), tenta de
+     novo com backoff 5s -> 10s -> 20s -> 40s -> 60s enquanto for a MESMA
+     conta — igual ao padrão de sf-cloud-app.js. stop()/logout cancela o
+     timer e invalida a geração, então assinatura de sessão anterior
+     nunca é reaproveitada nem vaza para outra conta. Depois de assinado,
+     a reconexão automática é do SF_DATA (RECONNECTED -> refreshAll). */
+  function scheduleRealtimeRetry(uid) {
+    clearTimeout(state.realtimeRetryTimer);
+    const delay = state.realtimeRetryDelay;
+    state.realtimeRetryDelay = Math.min(state.realtimeRetryDelay * 2, 60000);
+    state.realtimeRetryTimer = setTimeout(() => {
+      state.realtimeRetryTimer = null;
+      if (state.startedFor === uid && !state.unsubscribe) startRealtime();
+    }, delay);
+  }
   async function startRealtime() {
-    if (state.unsubscribe || !window.SF_DATA?.subscribe) {
-      if (!window.SF_DATA?.subscribe) state.realtimeOk = false;
+    const uid = state.startedFor;
+    if (!uid || isDemo() || state.unsubscribe || state.realtimeSubscribing) return;
+    clearTimeout(state.realtimeRetryTimer);
+    state.realtimeRetryTimer = null;
+    if (!window.SF_DATA?.subscribe) {
+      state.realtimeOk = false;
       refreshStatus();
+      scheduleRealtimeRetry(uid);
       return;
     }
+    const generation = state.realtimeGeneration;
+    state.realtimeSubscribing = true;
     try {
-      state.unsubscribe = await window.SF_DATA.subscribe("messages", onRealtime, undefined, {
+      const unsubscribe = await window.SF_DATA.subscribe("messages", onRealtime, undefined, {
         events: ["INSERT", "UPDATE", "DELETE"],
         onStatus: status => {
+          if (generation !== state.realtimeGeneration ||
+              state.startedFor !== uid) return;
           if (status === "SUBSCRIBED") state.realtimeOk = true;
-          if (["CHANNEL_ERROR", "TIMED_OUT", "CLOSED"].includes(status) &&
-              state.startedFor) state.realtimeOk = false;
+          if (["CHANNEL_ERROR", "TIMED_OUT", "CLOSED"].includes(status)) {
+            state.realtimeOk = false;
+          }
           refreshStatus();
         }
       });
+      if (generation !== state.realtimeGeneration || state.startedFor !== uid) {
+        try { unsubscribe(); } catch { /* já fechado */ }
+        return;
+      }
+      state.unsubscribe = unsubscribe;
       state.realtimeOk = true;
+      state.realtimeRetryDelay = 5000;
     } catch (error) {
-      state.realtimeOk = false;
-      console.warn("[chat] Realtime indisponível:", error?.message || error);
+      if (generation === state.realtimeGeneration && state.startedFor === uid) {
+        state.realtimeOk = false;
+        console.warn("[chat] Realtime indisponível, tentando de novo:",
+          error?.message || error);
+        scheduleRealtimeRetry(uid);
+      }
+    } finally {
+      if (generation === state.realtimeGeneration) {
+        state.realtimeSubscribing = false;
+      }
     }
     refreshStatus();
   }
 
   /* ---------- ciclo de vida da conta ---------- */
   function stop() {
+    /* Cancela retry/assinatura em voo: nada de Realtime da sessão
+       anterior (nem da demo) sobrevivendo ao logout/troca de conta. */
+    state.realtimeGeneration += 1;
+    clearTimeout(state.realtimeRetryTimer);
+    state.realtimeRetryTimer = null;
+    state.realtimeRetryDelay = 5000;
+    state.realtimeSubscribing = false;
     if (state.unsubscribe) { try { state.unsubscribe(); } catch { /* já fechado */ } }
     state.unsubscribe = null;
     state.startedFor = null;
+    /* Sair da demo apaga os exemplos; modo/conversa/título voltam ao
+       padrão para a próxima conta não herdar a tela da demonstração. */
+    state.demoActive = false;
+    state.mode = "group";
+    state.conversationId = GROUP_ID;
+    state.conversationTitle = "Grupo geral";
+    state.otherUserId = null;
+    state.loading = false;
+    state.sending = false;
+    state.pendingIds.clear();
+    if (els.search) els.search.value = "";
     state.messagesByConv.clear();
     state.hasMoreByConv.clear();
     state.profiles.clear();
@@ -1292,7 +1588,41 @@
     startRealtime();
   }
 
-  window.addEventListener("sf:authenticated", () => start());
+  /* Demonstração: semeia os exemplos em memória e mostra o grupo.
+     Sem rede, sem RPC, sem localStorage, sem badge, sem Realtime. */
+  function startDemo() {
+    if (!account()?.demo) return;
+    if (state.demoActive) { render(); return; }
+    stop();
+    state.demoActive = true;
+    DEMO_PROFILES.forEach(p => state.profiles.set(p.user_id, p));
+    const messages = buildDemoMessages();
+    state.messagesByConv.set(DEMO_GROUP_ID,
+      messages.filter(m => m.conversation_id === DEMO_GROUP_ID));
+    state.messagesByConv.set(DEMO_DIRECT_ID,
+      messages.filter(m => m.conversation_id === DEMO_DIRECT_ID));
+    state.mode = "group";
+    state.conversationId = DEMO_GROUP_ID;
+    state.conversationTitle = "Grupo geral (exemplo)";
+    state.otherUserId = null;
+    state.loadError = "";
+    els.input.value = "";
+    render({ scroll: "bottom" });
+  }
+
+  /* Padrão do app: conta real publica "sf:authenticated" e a UI dispara
+     "sf:app-auth-ready" ao entrar (a demo só dispara o segundo, via
+     sfEnterAuthenticatedApp). Os dois caminhos são idempotentes aqui:
+     start() ignora a mesma conta e startDemo() ignora demo já semeada.
+     Sair (logout ou sair da demo) é "sf:signed-out": limpa tudo. */
+  window.addEventListener("sf:authenticated", event => {
+    if (event?.detail?.demo || account()?.demo) startDemo();
+    else start();
+  });
+  window.addEventListener("sf:app-auth-ready", () => {
+    if (account()?.demo) startDemo();
+    else if (account()) start();
+  });
   window.addEventListener("sf:signed-out", () => { stop(); render(); });
   /* Voltou ao primeiro plano: se está vendo a conversa, marca lida e
      recarrega (Realtime pode ter caído em segundo plano); se não está,
@@ -1307,7 +1637,11 @@
     }
   });
   window.addEventListener("online", () => {
-    if (state.startedFor) refreshAll();
+    if (!state.startedFor || isDemo()) return;
+    /* Voltou a conexão sem canal (assinatura inicial falhou): tenta
+       assinar já, sem esperar o backoff; e recarrega tudo. */
+    if (!state.unsubscribe) startRealtime();
+    refreshAll();
   });
   /* Toggle de notificações do chat: badge reage na hora (flutuante,
      navegação, abas e lista). */
@@ -1315,7 +1649,9 @@
     renderBadge();
     if (state.mode === "direct-list") renderDirectList();
   });
-  if (account() && !account().demo) start(); else render();
+  if (account()?.demo) startDemo();
+  else if (account()) start();
+  else render();
 
   /* Compatibilidade com chamadas antigas de navegação. */
   window.renderChat = () => render();

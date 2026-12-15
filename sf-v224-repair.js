@@ -34,6 +34,28 @@
     select.value = label;
   }
 
+  /* Publica o que o Supabase confirmou na forma normalizada que o
+   * núcleo consome (checagem de capacidade do cadastro de atleta):
+   * window.SF_PROJECT_SETTINGS + espelho local + evento. athleteLimit
+   * null = sem limite; ausência da publicação = limite desconhecido. */
+  function publishSettings(data) {
+    const settings = {
+      name: data.project_name || 'Santa Força',
+      description: data.project_description || '',
+      athleteLimit: data.athlete_limit == null || !Number.isFinite(Number(data.athlete_limit))
+        ? null
+        : Number(data.athlete_limit)
+    };
+    window.SF_PROJECT_SETTINGS = settings;
+    try {
+      localStorage.setItem('sf-project-name', settings.name);
+      localStorage.setItem('sf-project-description', settings.description);
+      localStorage.setItem('sf-project-capacity', settings.athleteLimit == null ? 'Sem limite definido' : `${settings.athleteLimit} atletas`);
+    } catch { /* espelho local é só pré-preenchimento; a fonte é a nuvem */ }
+    window.dispatchEvent(new CustomEvent('sf:project-settings', { detail: settings }));
+    return settings;
+  }
+
   const limitValue = () => {
     const value = $('projectCapacity')?.value || '';
     if (value === 'Sem limite definido') return null;
@@ -56,6 +78,7 @@
       if ($('projectName')) $('projectName').value = data.project_name || 'Santa Força';
       if ($('projectDescription')) $('projectDescription').value = data.project_description || '';
       setCapacity(data.athlete_limit);
+      publishSettings(data);
     } catch (e) { console.warn('Configurações remotas indisponíveis:', e.message || e); }
   }
 
@@ -80,12 +103,9 @@
       if (!data) throw new Error('O Supabase não confirmou a gravação.');
       setCapacity(data.athlete_limit);
       /* Espelho apenas do que o Supabase confirmou: o index.html pré-preenche os
-       * campos a partir dessas chaves antes da sessão ser restaurada. */
-      try {
-        localStorage.setItem('sf-project-name', data.project_name);
-        localStorage.setItem('sf-project-description', data.project_description || '');
-        localStorage.setItem('sf-project-capacity', data.athlete_limit == null ? 'Sem limite definido' : `${data.athlete_limit} atletas`);
-      } catch {}
+       * campos a partir dessas chaves antes da sessão ser restaurada, e o
+       * núcleo lê SF_PROJECT_SETTINGS para a checagem de capacidade. */
+      publishSettings(data);
       notify('Configurações confirmadas pelo Supabase.');
     } catch (e) { notify(`Falha ao salvar no Supabase: ${e.message || e}`); }
     finally { if (button) button.disabled = false; }
@@ -226,5 +246,5 @@
   window.addEventListener('sf:authenticated', () => { ensureAthleteFields(); loadSettings(); mountPending(); });
   /* Sem a sessão do administrador, a Central sai do DOM para não expor as
    * pendências do elenco à próxima conta no mesmo aparelho. */
-  window.addEventListener('sf:signed-out', () => { $('sfRosterPending')?.remove(); });
+  window.addEventListener('sf:signed-out', () => { $('sfRosterPending')?.remove(); delete window.SF_PROJECT_SETTINGS; });
 })();
