@@ -29,7 +29,7 @@
 //    depois, via fetch); se o ./index.html falhar nas 3 tentativas, a
 //    instalação é abortada e o SW anterior continua servindo, em vez
 //    de ativar um shell sem a página principal.
-const CACHE_NAME = "santa-forca-shell-v338";
+const CACHE_NAME = "santa-forca-shell-v339";
 
 // Somente o shell realmente usado pelo site: index/demo (demonstração é só
 // do site; no app nativo o register-sw.js nem registra este SW), manifest,

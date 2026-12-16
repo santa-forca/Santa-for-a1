@@ -168,7 +168,13 @@
    * terminar, um login manual validado acontecer ou o logout ser
    * confirmado. */
   const RECOVERY_STORAGE_KEY = "sf-password-recovery:v1";
+  const RECOVERY_GATE_TTL_MS = 30 * 60 * 1000;
   let recoveryMode = false;
+  // Só o link aberto NESTA página abre a tela de nova senha sozinho.
+  // Trava vinda do localStorage (visita normal/reload) nunca auto-abre:
+  // mostra o login com botão explícito para continuar a troca.
+  let recoveryAutoOpen = false;
+  let recoveryExpiresAt = 0;
   let recoveryEventDispatched = false;
   // UID da sessão criada pelo link de recuperação. Só essa sessão pode
   // trocar a senha: sem vínculo (trava antiga "1") ou com UID diferente
@@ -214,7 +220,8 @@
         // Só o UID vinculado (nenhum token): é ele que permite recarregar
         // no meio da troca e ainda assim só aceitar a sessão do link.
         window.localStorage?.setItem(RECOVERY_STORAGE_KEY,
-          JSON.stringify({ v: 2, userId: recoveryUserId }));
+          JSON.stringify({ v: 3, userId: recoveryUserId,
+            expiresAt: recoveryExpiresAt, autoOpen: recoveryAutoOpen }));
       } else {
         window.localStorage?.removeItem(RECOVERY_STORAGE_KEY);
       }
@@ -286,6 +293,10 @@
   function enterPasswordRecovery(dispatch = true, userId = null) {
     const wasRecoveryMode = recoveryMode;
     recoveryMode = true;
+    recoveryAutoOpen = true;
+    if (!wasRecoveryMode || recoveryExpiresAt <= Date.now()) {
+      recoveryExpiresAt = Date.now() + RECOVERY_GATE_TTL_MS;
+    }
     if (userId) recoveryUserId = userId;
     persistRecoveryMode();
     // Invalida publicações em voo (restauração/listener) desta sessão. Com
@@ -301,11 +312,22 @@
 
   function clearRecoveryMode() {
     recoveryMode = false;
+    recoveryAutoOpen = false;
+    recoveryExpiresAt = 0;
     recoveryEventDispatched = false;
     recoveryUserId = null;
     recoveryLinkAccessToken = null;
     persistRecoveryMode();
     clearRecoveryUrl();
+  }
+
+  // "Voltar para login": mantém a sessão do link só atrás de botão
+  // explícito até expirar; próximas aberturas normais caem no login.
+  function dismissPasswordRecovery() {
+    if (!recoveryMode) return;
+    recoveryAutoOpen = false;
+    recoveryEventDispatched = false;
+    persistRecoveryMode();
   }
 
   function syncRecoveryModeFromUrl(dispatch = false) {
@@ -324,16 +346,35 @@
     const info = recoveryUrlInfo();
     recoveryLinkAccessToken = info.accessToken;
     recoveryMode = info.isRecovery;
+    recoveryAutoOpen = info.isRecovery;
+    if (info.isRecovery) recoveryExpiresAt = Date.now() + RECOVERY_GATE_TTL_MS;
     try {
       const stored = window.localStorage?.getItem(RECOVERY_STORAGE_KEY);
-      if (stored) {
-        recoveryMode = true;
+      if (stored && !info.isRecovery) {
         const parsed = JSON.parse(stored);
-        if (parsed && typeof parsed.userId === "string" && parsed.userId) {
-          recoveryUserId = parsed.userId;
+        const expiresAt = Number(parsed?.expiresAt || 0);
+        if (parsed?.v === 3 && expiresAt > Date.now()) {
+          // Troca ainda válida, mas visita normal NUNCA auto-abre a tela:
+          // login primeiro, continuação só por botão explícito.
+          recoveryMode = true;
+          recoveryAutoOpen = false;
+          recoveryExpiresAt = expiresAt;
+          if (typeof parsed.userId === "string" && parsed.userId) {
+            recoveryUserId = parsed.userId;
+          }
+        } else {
+          // Trava antiga (sem validade) ou expirada: limpa para não
+          // prender o site na tela de senha para sempre. A sessão do
+          // link, se ainda existir, não é publicada como login comum.
+          if (typeof parsed?.userId === "string" && parsed.userId) {
+            suppressedUserId = parsed.userId;
+          }
+          window.localStorage?.removeItem(RECOVERY_STORAGE_KEY);
         }
       }
-    } catch { /* trava ilegível: o gate da URL, se houver, continua valendo */ }
+    } catch {
+      try { window.localStorage?.removeItem(RECOVERY_STORAGE_KEY); } catch {}
+    }
     if (recoveryMode) persistRecoveryMode();
   })();
 
@@ -742,7 +783,8 @@
       // se o login falhar, o gate e a sessão do link precisam sobreviver
       // para a troca poder continuar sem pedir outro e-mail.
       const recoverySnapshot = recoveryMode
-        ? { userId: recoveryUserId, linkAccessToken: recoveryLinkAccessToken }
+        ? { userId: recoveryUserId, linkAccessToken: recoveryLinkAccessToken,
+            autoOpen: recoveryAutoOpen, expiresAt: recoveryExpiresAt }
         : null;
       // Uma sessão mais nova que substitua este login assume o desfecho:
       // nesse caso o gate antigo não é restaurado por cima dela.
@@ -752,6 +794,8 @@
         recoveryMode = true;
         recoveryUserId = recoverySnapshot.userId;
         recoveryLinkAccessToken = recoverySnapshot.linkAccessToken;
+        recoveryAutoOpen = recoverySnapshot.autoOpen;
+        recoveryExpiresAt = recoverySnapshot.expiresAt;
         persistRecoveryMode();
       };
       authFlowInFlight += 1;
@@ -1111,9 +1155,9 @@
           return currentAccount;
         }
         if (currentAccount || publishedSignature) clearAccount();
-        // Reload no meio da troca: sem PASSWORD_RECOVERY novo, é este
-        // aviso (uma vez) que reabre a tela de nova senha.
-        dispatchPasswordRecovery();
+        // Só o link desta página auto-abre. Trava persistida em visita
+        // normal fica atrás do botão explícito na tela de login.
+        if (recoveryAutoOpen) dispatchPasswordRecovery();
         return null;
       })().finally(() => { restorePromise = null; });
       return restorePromise;
@@ -1193,6 +1237,8 @@
     // A UI pode consultar no load (ex.: reload no meio da troca, quando o
     // evento já passou) em vez de depender só de "sf:password-recovery".
     isPasswordRecovery: () => recoveryMode,
+    shouldAutoOpenPasswordRecovery: () => recoveryMode && recoveryAutoOpen,
+    dismissPasswordRecovery,
     getCurrentAccount: () => currentAccount
   });
 

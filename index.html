@@ -1379,8 +1379,16 @@ $("createAccountForm")?.addEventListener("submit",async e=>{e.preventDefault();c
 // entrada. Erro ao trocar mantém o formulário aberto para tentar de novo
 // sem recarregar; "entrar com a senha atual" não encerra a sessão do link,
 // e um login que falha preserva a recuperação (botão de volta aparece).
-function sfShowPasswordRecovery(){
- if(!(window.SF_AUTH?.isPasswordRecovery?.()||location.hash.includes("type=recovery")||new URLSearchParams(location.search).get("type")==="recovery"))return;
+function sfShowPasswordRecovery(force=false){
+ const fromLink=location.hash.includes("type=recovery")||new URLSearchParams(location.search).get("type")==="recovery";
+ if(!(force&&window.SF_AUTH?.isPasswordRecovery?.())&&!window.SF_AUTH?.shouldAutoOpenPasswordRecovery?.()&&!fromLink){
+  // Abertura normal: login, nunca a tela de senha. Se há troca válida
+  // pendente, ela continua só pelo botão explícito abaixo.
+  $("passwordRecoveryForm").hidden=true;$("forgotPasswordForm").hidden=true;
+  $("loginForm").hidden=false;$("showCreateAccount").hidden=false;
+  const bl=$("backToPasswordRecovery");if(bl)bl.hidden=!window.SF_AUTH?.isPasswordRecovery?.();
+  return;
+ }
  $("loginForm").hidden=true;$("createAccountForm").hidden=true;$("showCreateAccount").hidden=true;$("forgotPasswordForm").hidden=true;
  $("passwordRecoveryForm").hidden=false;
  $("loginStatus").textContent="Crie sua nova senha para concluir a recuperação.";
@@ -1395,13 +1403,14 @@ function sfShowPasswordRecovery(){
  setTimeout(()=>$("recoveryNewPassword")?.focus(),60);
 }
 function sfShowLoginFromRecovery(){
+ window.SF_AUTH?.dismissPasswordRecovery?.();
  $("passwordRecoveryForm").hidden=true;$("createAccountForm").hidden=true;$("forgotPasswordForm").hidden=true;
  $("loginForm").hidden=false;$("showCreateAccount").hidden=false;
  const bl=$("backToPasswordRecovery");if(bl)bl.hidden=!window.SF_AUTH?.isPasswordRecovery?.();
  $("loginStatus").textContent="Entre com seu e-mail e senha atual. Se preferir, volte para criar a nova senha pelo link de recuperação.";
 }
 $("recoveryBackToLogin")?.addEventListener("click",sfShowLoginFromRecovery);
-$("backToPasswordRecovery")?.addEventListener("click",sfShowPasswordRecovery);
+$("backToPasswordRecovery")?.addEventListener("click",()=>sfShowPasswordRecovery(true));
 let sfRecoverySubmitInFlight=false;
 $("passwordRecoveryForm")?.addEventListener("submit",async e=>{
  e.preventDefault();
