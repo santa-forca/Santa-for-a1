@@ -2,12 +2,178 @@
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="refresh" content="0;url=./index.html">
-<title>Santa Força</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://unpkg.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://cdn.jsdelivr.net https://unpkg.com; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>Santa Força — Demonstração (somente leitura)</title>
+<!-- demo.html é página SOMENTE DO SITE. Regra do dono: o aplicativo
+     nativo (APK/Capacitor) não tem demonstração. RECOMENDAÇÃO PARA O
+     WORKFLOW DO APK (outro agente): tirar "demo.html" da WWW_ALLOWLIST
+     de .github/workflows/android-apk.yml, mantendo "sf-demo.js" (é ele
+     que esconde o botão e recusa a entrada da demo no nativo). Se esta
+     página for aberta dentro do aplicativo mesmo assim, a guarda abaixo
+     esconde a demonstração e mostra só o caminho para entrar na conta. -->
+<script>
+(function(){
+  var native=false;
+  try{
+    var cap=window.Capacitor;
+    if(cap){
+      if(typeof cap.isNativePlatform==='function'&&cap.isNativePlatform())native=true;
+      else if(typeof cap.getPlatform==='function'){
+        var platform=String(cap.getPlatform()||'').toLowerCase();
+        if(platform==='android'||platform==='ios')native=true;
+      }
+    }
+    var protocol=String(window.location.protocol||'').toLowerCase();
+    if(protocol==='capacitor:'||protocol==='ionic:')native=true;
+    if(window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.bridge)native=true;
+  }catch(e){/* sem ponte nativa: é o site, demonstração liberada */}
+  if(native)document.documentElement.classList.add('sf-native-blocked');
+})();
+</script>
+<link rel="icon" href="./santa-forca-icone-192.png">
+<style>
+*{box-sizing:border-box}html,body,button,a,input,select,textarea{touch-action:pan-x pan-y}body{margin:0;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;background:#000000;color:#ffffff}
+header{position:sticky;top:0;background:rgba(0,0,0,.96);border-bottom:1px solid #41191c;padding:12px 16px;display:flex;align-items:center;gap:12px;z-index:5}
+header img{width:44px;height:44px;object-fit:contain;background:transparent;border:0}
+header b{font-size:18px;letter-spacing:.04em}header small{display:block;color:#d9d9d9}
+.bell{margin-left:auto;position:relative;background:#101010;border:1px solid #93000c;color:#ffffff;border-radius:50%;width:44px;height:44px;font-size:19px;cursor:pointer}
+.bell i{position:absolute;top:-4px;right:-4px;background:#e10012;color:#fff;font:700 11px/18px system-ui;min-width:18px;height:18px;border-radius:999px;font-style:normal;padding:0 4px}
+main{max-width:560px;margin:0 auto;padding:18px 16px 110px}
+.demo-tag{display:inline-block;background:#e10012;color:#ffffff;border-radius:999px;padding:5px 12px;font-size:12px;font-weight:700;letter-spacing:.06em}
+h1{margin:12px 0 6px;font-size:28px}.muted{color:#d9d9d9;line-height:1.55}
+.card{background:#101010;border:1px solid #41191c;border-left:3px solid #e10012;border-radius:14px;padding:16px;margin:12px 0}
+.card h3{margin:0 0 6px}.card p{margin:0;color:#ffffff;line-height:1.55}.card small{display:block;margin-top:9px;color:#ff525d}
+.pill{display:inline-block;border:1px solid #e10012;color:#ff525d;border-radius:999px;padding:3px 10px;font-size:11px;margin-bottom:8px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.stat{background:#101010;border:1px solid #41191c;border-radius:14px;padding:16px;text-align:center}
+.stat b{font-size:26px;display:block}.stat small{color:#d9d9d9}
+.page{display:none}.page.active{display:block;animation:fade .18s ease-out}@keyframes fade{from{opacity:.5}to{opacity:1}}
+nav{position:fixed;left:0;right:0;bottom:0;background:rgba(0,0,0,.97);border-top:1px solid #41191c;display:flex;justify-content:space-around;padding:8px 4px calc(8px + env(safe-area-inset-bottom))}
+nav button{background:none;border:0;color:#d9d9d9;font-size:12px;min-height:52px;min-width:52px;display:flex;flex-direction:column;align-items:center;gap:3px;cursor:pointer;padding:6px 8px;border-radius:10px}
+nav button span{font-size:20px}nav button.active{color:#ffffff;background:#41070c}
+.cta{display:block;text-align:center;background:#e10012;color:#ffffff;text-decoration:none;font-weight:800;border-radius:14px;padding:16px;margin:22px 0 8px}
+.note{background:#101010;border:1px dashed #93000c;border-radius:14px;padding:14px;color:#d9d9d9;line-height:1.55;font-size:14px}
+.blocked{display:none}
+html.sf-native-blocked main,html.sf-native-blocked nav,html.sf-native-blocked .bell{display:none}
+html.sf-native-blocked .blocked{display:block;max-width:560px;margin:0 auto;padding:28px 16px}
+/* Interface não selecionável (igual ao aplicativo): segurar o dedo não
+   seleciona títulos/rótulos nem abre lupa/menu nativo. Seleção normal só
+   em campos e no que
+   levar a classe utilitária .sf-texto-copiavel. Esta página não carrega
+   sf-theme-azul.css, por isso a regra mora aqui também. */
+*,*::before,*::after{-webkit-user-select:none!important;user-select:none!important;-webkit-touch-callout:none!important}
+input,textarea,select,[contenteditable]:not([contenteditable="false"]),[contenteditable]:not([contenteditable="false"]) *,.sf-texto-copiavel,.sf-texto-copiavel *{-webkit-user-select:text!important;user-select:text!important;-webkit-touch-callout:default!important}
+::selection{background:#e10012;color:#ffffff}
+</style>
 </head>
 <body>
-<p>A demonstração foi removida. <a href="./index.html">Ir para o Santa Força</a></p>
-<script>location.replace('./index.html');</script>
+<header>
+ <img src="./santa-forca-simbolo.png" alt="Santa Força" width="1024" height="1024" fetchpriority="high" decoding="async">
+ <div><b>SANTA FORÇA</b><small>GESTÃO ESPORTIVA · Demonstração somente leitura</small></div>
+ <button class="bell" onclick="show('avisos',document.querySelectorAll('nav button')[1])" aria-label="Notificações"><span aria-hidden="true">♧</span><i id="bellBadge">4</i></button>
+</header>
+<section class="blocked" aria-live="polite">
+ <span class="demo-tag">APLICATIVO SANTA FORÇA</span>
+ <h1>O aplicativo não tem demonstração</h1>
+ <p class="muted">A demonstração com dados de exemplo fica só no site. Aqui no aplicativo, entre com sua conta ou crie sua conta gratuita de atleta para ver os avisos, treinos e jogos reais do projeto.</p>
+ <a class="cta" href="./">Entrar no aplicativo</a>
+</section>
+<main>
+ <section class="page active" id="inicio">
+  <span class="demo-tag">DEMONSTRAÇÃO · VISÃO DO ATLETA</span>
+  <h1>Olá, Atleta!</h1>
+  <p class="muted">Assim é o aplicativo do Santa Força por dentro. Toque nas opções embaixo pra conhecer cada parte. Os dados aqui são só de exemplo.</p>
+  <div class="card"><span class="pill">Hoje tem treino</span><h3>Treinamento da equipe</h3><p>Hoje, às 19h, na quadra do projeto. Não esquece a garrafa de água!</p><small>Calendário · Treino</small></div>
+  <div class="grid">
+   <div class="stat"><b>12</b><small>Vitórias do time (exemplo)</small></div>
+   <div class="stat"><b>3</b><small>Treinos esta semana (exemplo)</small></div>
+   <div class="stat"><b>92%</b><small>Sua frequência (exemplo)</small></div>
+   <div class="stat"><b>1</b><small>Jogo em 4 dias (exemplo)</small></div>
+  </div>
+  <div class="card"><span class="pill">Comunicado do ADM</span><h3>Uniforme novo chegou!</h3><p>Os uniformes da temporada já estão disponíveis. Retirar com a comissão antes do treino.</p><small>Comunicados</small></div>
+  <div class="card"><span class="pill">Novidades (exemplo)</span><h3>Carteirinha, desafios e mais</h3><p>Veja como ficam a carteirinha do atleta, os aniversariantes, os patrocinadores e os desafios. Tudo exemplo, somente leitura e sem rede.</p><small><button type="button" onclick="show('novidades',document.querySelectorAll('nav button')[0])" style="background:#e10012;color:#ffffff;border:0;border-radius:10px;padding:11px 16px;font-weight:800;cursor:pointer">Ver novidades de exemplo</button></small></div>
+ </section>
+
+ <section class="page" id="novidades">
+  <span class="demo-tag">NOVIDADES · EXEMPLOS DA DEMONSTRAÇÃO</span>
+  <h1>Novidades</h1>
+  <p class="muted">Exemplos rotulados, somente leitura: nada aqui é dado real, nada é salvo neste aparelho e nada é enviado ao servidor.</p>
+  <div class="card"><span class="pill">Carteirinha (exemplo)</span><h3>Atleta Santa Força (exemplo)</h3><p>@atleta · Camisa 10 · Armador. Na conta de verdade, a carteirinha mostra o QR pessoal do atleta para a chamada.</p><small>Exemplo da demonstração</small></div>
+  <div class="card"><span class="pill">Presença por QR (exemplo)</span><h3>Chamada rápida no treino</h3><p>O administrador aponta a câmera para o QR da carteirinha e a presença do dia é registrada. Na demonstração nenhum QR é lido nem presença é gravada.</p><small>Exemplo da demonstração · função do ADM</small></div>
+  <div class="card"><span class="pill">Aniversariantes (exemplo)</span><h3>Quem faz aniversário</h3><p>Atleta exemplo faz aniversário hoje. Parabéns! (Exemplo: nenhum nome ou data real aparece aqui.)</p><small>Exemplo da demonstração</small></div>
+  <div class="card"><span class="pill">Patrocinadores (exemplo)</span><h3>Quem apoia o projeto</h3><p>Patrocinador exemplo — obrigado por apoiar o Santa Força! (Exemplo: nenhuma marca real é exibida na demonstração.)</p><small>Exemplo da demonstração</small></div>
+  <div class="card"><span class="pill">Desafios (exemplo)</span><h3>Desafio da semana (exemplo)</h3><p>Comparecer aos treinos da semana e ganhar o selo de exemplo no perfil. Na demonstração nenhum progresso é salvo.</p><small>Exemplo da demonstração</small></div>
+  <button type="button" onclick="show('inicio',document.querySelectorAll('nav button')[0])" style="background:#101010;color:#ffffff;border:1px solid #93000c;border-radius:10px;padding:12px 16px;font-weight:800;cursor:pointer">‹ Voltar ao início</button>
+ </section>
+
+ <section class="page" id="avisos">
+  <span class="demo-tag">SININHO DE NOTIFICAÇÕES</span>
+  <h1>Notificações</h1>
+  <p class="muted">Tudo que acontece no aplicativo aparece aqui: comunicados, lembretes, treinos e jogos do calendário — com o númerozinho no sininho, igual ao WhatsApp.</p>
+  <div class="card"><h3>Lembrete: trazer documento</h3><p>Quem ainda não entregou a cópia do documento, trazer no próximo treino.</p><small>Lembrete do ADM · some em 24h</small></div>
+  <div class="card"><h3>Treinamento da equipe</h3><p>Hoje · 19:00 · Quadra do projeto</p><small>Calendário · Treino</small></div>
+  <div class="card"><h3>Jogo: Santa Força × Visitantes</h3><p>Em 4 dias · 16:00 · Ginásio municipal</p><small>Calendário · Jogo</small></div>
+  <div class="card"><h3>Uniforme novo chegou!</h3><p>Retirar com a comissão antes do treino.</p><small>Comunicado do ADM</small></div>
+ </section>
+
+ <section class="page" id="calendario">
+  <span class="demo-tag">CALENDÁRIO</span>
+  <h1>Calendário</h1>
+  <p class="muted">Treinos e jogos marcados pela comissão aparecem na hora no seu celular.</p>
+  <div class="card"><span class="pill">Treino</span><h3>Treinamento da equipe</h3><p>Hoje · 19:00 · Quadra do projeto</p></div>
+  <div class="card"><span class="pill">Treino</span><h3>Treino físico e fundamentos</h3><p>Em 2 dias · 19:00 · Quadra do projeto</p></div>
+  <div class="card"><span class="pill">Jogo</span><h3>Santa Força × Visitantes</h3><p>Em 4 dias · 16:00 · Ginásio municipal</p></div>
+  <div class="note">No dia do treino ou do jogo, o aplicativo te lembra automaticamente na tela inicial. No dia seguinte, o aviso some sozinho.</div>
+ </section>
+
+
+ <section class="page" id="perfil">
+  <span class="demo-tag">SEU PERFIL</span>
+  <h1>Meu perfil</h1>
+  <p class="muted">Sua foto, apelido, número da camisa e posição — salvos na sua conta, em qualquer aparelho.</p>
+  <div class="card" style="text-align:center">
+   <img src="./santa-forca-simbolo.png" alt="" width="1024" height="1024" loading="lazy" decoding="async" fetchpriority="low" style="width:104px;height:104px;object-fit:contain;background:transparent;border:0">
+   <h3 style="margin-top:12px">Atleta Santa Força (exemplo)</h3>
+   <p>@atleta · Camisa 10 · Armador</p>
+   <small>Ao escolher a foto, você ajusta a área e o zoom igual ao Instagram.</small>
+  </div>
+  <div class="card"><span class="pill">Selos de desafios (exemplo)</span><h3>★ Selo de exemplo</h3><p>Na conta de verdade, os selos conquistados nos desafios aparecem aqui no perfil. Este é só um exemplo da demonstração.</p></div>
+  <div class="grid">
+   <div class="stat"><b>12</b><small>Vitórias do time (exemplo)</small></div>
+   <div class="stat"><b>648</b><small>Pontos do time (exemplo)</small></div>
+  </div>
+  <a class="cta" href="./">Quero entrar no aplicativo de verdade</a>
+  <div class="note">Esta é só uma demonstração com dados de exemplo. No aplicativo de verdade, você cria sua conta gratuita de atleta e vê os avisos, treinos e jogos reais do projeto.</div>
+ </section>
+</main>
+<nav aria-label="Navegação da demonstração">
+ <button class="active" aria-current="page" onclick="show('inicio',this)"><span aria-hidden="true">⌂</span>Início</button>
+ <button onclick="show('avisos',this)"><span aria-hidden="true">♧</span>Avisos</button>
+ <button onclick="show('calendario',this)"><span aria-hidden="true">▦</span>Calendário</button>
+ <button onclick="show('perfil',this)"><span aria-hidden="true">♙</span>Perfil</button>
+</nav>
+<script>
+function show(id,btn){
+ document.querySelectorAll('.page').forEach(p=>p.classList.toggle('active',p.id===id));
+ document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b===btn));
+ if(id==='avisos')document.getElementById('bellBadge').style.display='none';
+ document.querySelectorAll('nav button').forEach(b=>{if(b===btn)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});
+ window.scrollTo({top:0,behavior:'smooth'});
+}
+/* Sem zoom de página: pinça e toque duplo não ampliam a demonstração
+   (rolagem normal de um dedo intacta). */
+document.addEventListener('touchmove',function(e){
+ if(e.touches&&e.touches.length>1)e.preventDefault();
+},{passive:false});
+document.addEventListener('gesturestart',function(e){e.preventDefault()});
+['contextmenu','selectstart'].forEach(function(tipo){
+ document.addEventListener(tipo,function(e){
+  var t=e.target;
+  var liberado=t&&(t.closest&&t.closest('input,textarea'));
+  if(!liberado)e.preventDefault();
+ },true);
+});
+</script>
 </body>
 </html>
