@@ -817,18 +817,16 @@
    * o APK (e não o site) são necessários, fora deste arquivo, o
    * intent-filter Android para o esquema abaixo, o plugin
    * @capacitor/app e a URL na lista de Redirect URLs do Supabase.
-   * Com isso pronto, basta preencher authRedirectUrl no
-   * supabase-config.js com "br.com.santaforca.app://auth" — este
-   * cliente já aceita o esquema e processa o link ao abrir. Sem essa
-   * configuração, o link continua abrindo o site (comportamento atual,
-   * declarado no relatório; nada é fingido aqui). */
+   * authRedirectUrl() detecta o APK (Capacitor nativo) e pede o
+   * retorno para "br.com.santaforca.app://auth"; no site pede a URL
+   * HTTPS atual. Este cliente processa o link ao abrir nos dois. */
   let deepLinkAttached = false;
   function attachDeepLinkListener(client) {
     if (deepLinkAttached) return;
     const app = window.Capacitor?.Plugins?.App;
     if (!app || typeof app.addListener !== "function") return;
     deepLinkAttached = true;
-    app.addListener("appUrlOpen", async ({ url } = {}) => {
+    const handleDeepLink = async ({ url } = {}) => {
       try {
         const parsed = new URL(String(url || ""));
         const hash = new URLSearchParams(parsed.hash.replace(/^#/, ""));
@@ -847,12 +845,29 @@
       } catch (error) {
         console.warn("Link de acesso não processado:", error?.message || error);
       }
-    });
+    };
+    app.addListener("appUrlOpen", handleDeepLink);
+    // App fechado aberto pelo link do e-mail: o evento pode ter passado
+    // antes do listener; getLaunchUrl entrega a URL que abriu o APK.
+    if (typeof app.getLaunchUrl === "function") {
+      app.getLaunchUrl().then(result => {
+        if (result?.url) return handleDeepLink({ url: result.url });
+      }).catch(() => {});
+    }
   }
 
   // Cadastro público, quando habilitado no Supabase, sempre recebe role=student pelo trigger.
   function authRedirectUrl() {
     const configuredUrl = typeof config().authRedirectUrl === "string" ? config().authRedirectUrl.trim() : "";
+    // No APK, o link do e-mail abre o aplicativo (deep link já liberado
+    // no Supabase e intent-filter do build). No site, continua abrindo
+    // a página HTTPS atual, onde a mesma tela de nova senha aparece.
+    try {
+      const cap = window.Capacitor;
+      if (cap && typeof cap.isNativePlatform === "function" && cap.isNativePlatform()) {
+        return "br.com.santaforca.app://auth";
+      }
+    } catch { /* sem Capacitor legível: segue como site */ }
     // Esquema do aplicativo (deep link) configurado explicitamente.
     if (/^[a-z][a-z0-9+.-]*:\/\//i.test(configuredUrl) && !/^https?:\/\//i.test(configuredUrl)) {
       return configuredUrl;
@@ -901,7 +916,7 @@
   async function resetPassword(email) {
     const client = await getClient();
     const cleanEmail = String(email || "").trim().toLowerCase();
-    if (!cleanEmail) throw new Error("Digite seu e-mail no campo acima e toque novamente em \"Esqueci minha senha\".");
+    if (!cleanEmail) throw new Error("Digite seu e-mail para receber o link de recuperação.");
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) throw new Error("O e-mail informado parece inválido. Confira e tente de novo.");
     const redirectTo = authRedirectUrl();
     const options = redirectTo ? { redirectTo } : {};

@@ -18,11 +18,9 @@ window.SF_SUPABASE_CONFIG = Object.freeze({
   projectUrl: "https://eaiblezrfjlnlldfzmgy.supabase.co",
   publishableKey: "sb_publishable_syI6nPJtLUEGk3d2KB4sMw_D5IrxrEj",
   // Opcional: URL de retorno dos e-mails de confirmação/recuperação.
-  // Vazio = auth-supabase.js usa a URL atual da página (no APK, sem
-  // URL pública, o Supabase usa a Site URL e o link abre o SITE).
-  // Para abrir o aplicativo: preencher "br.com.santaforca.app://auth",
-  // liberar essa URL em Supabase > Authentication > URL Configuration
-  // > Redirect URLs e registrar o intent-filter Android + plugin
-  // @capacitor/app no build (auth-supabase.js já processa o link).
+  // Vazio = automático: no APK o link volta para
+  // "br.com.santaforca.app://auth" (deep link liberado no Supabase,
+  // intent-filter + @capacitor/app no build); no site volta para a
+  // URL HTTPS atual. Preencher aqui força um destino único.
   authRedirectUrl: ""
 });

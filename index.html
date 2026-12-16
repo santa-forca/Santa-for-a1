@@ -533,10 +533,14 @@ body.sf-role-student .dashboard-admin-links{display:none!important}
 #backToLogin{margin-top:8px}
 #createAccountForm{margin-top:14px;padding-top:14px;border-top:1px solid #3d2527}
 #createAccountForm[hidden]{display:none!important}
-#passwordRecoveryForm{margin-top:14px;padding-top:14px;border-top:1px solid #3d2527}
-#passwordRecoveryForm[hidden]{display:none!important}
-#passwordRecoveryForm .recovery-intro{margin:0 0 12px;font-size:13px;line-height:1.5;color:#ffffff}
-#recoveryBackToLogin{margin-top:8px}
+#passwordRecoveryForm,#forgotPasswordForm{margin-top:14px;padding-top:14px;border-top:1px solid #3d2527;max-width:100%;box-sizing:border-box}
+#passwordRecoveryForm[hidden],#forgotPasswordForm[hidden]{display:none!important}
+#passwordRecoveryForm .recovery-intro,#forgotPasswordForm .recovery-intro{margin:0 0 12px;font-size:13px;line-height:1.5;color:#ffffff}
+.auth-screen-title{margin:0 0 8px;color:#ffffff;font-size:22px;line-height:1.2;text-align:left;overflow-wrap:anywhere}
+.forgot-password-status{margin:12px 0 0;padding:12px;border:1px solid #872830;border-radius:12px;background:#181818;color:#ffffff;font-size:13px;line-height:1.55;text-align:left;overflow-wrap:anywhere}
+.forgot-password-status[hidden]{display:none!important}
+.forgot-password-status b{color:#ff6973}
+#recoveryBackToLogin,#forgotBackToLogin{margin-top:8px}
 @media(max-width:600px){.bottom-nav{display:flex!important;flex-wrap:nowrap!important}.bottom-nav button,.bottom-nav button:not([hidden]){flex:1 1 0!important;width:auto!important;min-width:0!important;max-width:none!important}.bottom-nav button .nav-icon{flex:0 0 27px!important}}
 </style>
 <style id="sf-bottom-nav-fix-225">
@@ -760,6 +764,14 @@ body.reduce-transparency .bottom-nav,body.reduce-transparency dialog,body.reduce
 <button class="demo-login" id="forgotPassword" type="button">Esqueci minha senha</button>
 <button class="demo-login" id="backToPasswordRecovery" type="button" hidden>Voltar para criar a nova senha</button></form>
 <button class="create-account-link" id="showCreateAccount" type="button">Criar conta de atleta</button>
+<form id="forgotPasswordForm" hidden aria-labelledby="forgotPasswordTitle">
+<h2 class="auth-screen-title" id="forgotPasswordTitle">Esqueci minha senha</h2>
+<p class="recovery-intro">Digite o e-mail da sua conta. Vamos enviar um link para você criar uma nova senha.</p>
+<label>E-mail<input id="forgotEmail" autocomplete="email" inputmode="email" placeholder="seuemail@exemplo.com" required type="email"></label>
+<button class="primary-btn login-submit" id="forgotSubmit" type="submit">Enviar link para meu e-mail</button>
+<div class="forgot-password-status" id="forgotPasswordStatus" role="status" aria-live="polite" hidden></div>
+<button class="demo-login" id="forgotBackToLogin" type="button">Voltar para login</button>
+</form>
 <form id="createAccountForm" hidden>
 <label>Nome completo<input id="registerFullName" autocomplete="name" maxlength="100" placeholder="Seu nome completo" required type="text"></label>
 <label>Apelido (opcional)<input id="registerNickname" maxlength="40" placeholder="Como gostaria de ser chamado" type="text"></label>
@@ -770,12 +782,13 @@ body.reduce-transparency .bottom-nav,body.reduce-transparency dialog,body.reduce
 <button class="primary-btn login-submit" id="registerSubmit" type="submit">Criar minha conta</button>
 <button class="demo-login" id="backToLogin" type="button">Voltar para entrar</button>
 </form>
-<form id="passwordRecoveryForm" hidden>
-<p class="recovery-intro">Você chegou pelo link de recuperação. Crie uma nova senha para a sua conta; depois é só entrar com ela.</p>
-<label>Nova senha<input id="recoveryNewPassword" autocomplete="new-password" minlength="8" placeholder="Mínimo de 8 caracteres" required type="password"></label>
+<form id="passwordRecoveryForm" hidden aria-labelledby="passwordRecoveryTitle">
+<h2 class="auth-screen-title" id="passwordRecoveryTitle">Criar nova senha</h2>
+<p class="recovery-intro">Você chegou pelo link de recuperação. Digite e confirme sua nova senha; depois é só entrar com ela.</p>
+<label>Digitar nova senha<input id="recoveryNewPassword" autocomplete="new-password" minlength="8" placeholder="Mínimo de 8 caracteres" required type="password"></label>
 <label>Confirmar nova senha<input id="recoveryConfirmPassword" autocomplete="new-password" minlength="8" placeholder="Repita a nova senha" required type="password"></label>
-<button class="primary-btn login-submit" id="recoverySubmit" type="submit">Salvar nova senha</button>
-<button class="demo-login" id="recoveryBackToLogin" type="button">Entrar com a senha atual</button>
+<button class="primary-btn login-submit" id="recoverySubmit" type="submit">Restaurar senha</button>
+<button class="demo-login" id="recoveryBackToLogin" type="button">Voltar para login</button>
 </form>
 <p class="login-foot" id="loginStatus">Entre com sua conta ou crie sua conta gratuita de atleta.</p><div class="login-note">Acesso protegido · Santa Força Gestão Esportiva</div></div>
 </section>
@@ -1347,14 +1360,19 @@ $('testNotification').onclick=async()=>{if(window.SF_AUTH_USER?.demo){toast('Dem
 $("togglePassword").onclick=()=>{const input=$("loginPassword");input.type=input.type==="password"?"text":"password";$("togglePassword").textContent=input.type==="password"?"Mostrar":"Ocultar"};
 window.addEventListener("sf:authenticated",event=>sfEnterAuthenticatedApp(event.detail));
 window.addEventListener("sf:auth-offline",e=>{const el=$("loginStatus");if(el&&!window.SF_AUTH_USER)el.textContent=e.detail?.message||"Sem conexão para confirmar sua conta agora. Conecte na internet e o aplicativo entra sozinho."});
-window.addEventListener("sf:signed-out",()=>{sfEnteredAppSignature="";sfClearAccountState("");sfClearFormPendings();const rf=$("passwordRecoveryForm");if(rf)rf.hidden=true;const bl=$("backToPasswordRecovery");if(bl)bl.hidden=true;$("loginForm").hidden=false;delete window.SF_AUTH_USER;delete window.SF_ADMIN_SESSION;delete window.SF_DEMO_MODE;document.body.classList.remove("app-authenticated","sf-role-student");delete document.body.dataset.sfRole;$("loginScreen").hidden=false;$("sfSignOut").hidden=true;$("loginPassword").value="";$("loginStatus").textContent="Sessão encerrada."});
+window.addEventListener("sf:signed-out",()=>{sfEnteredAppSignature="";sfClearAccountState("");sfClearFormPendings();const rf=$("passwordRecoveryForm");if(rf)rf.hidden=true;const ff=$("forgotPasswordForm");if(ff)ff.hidden=true;const bl=$("backToPasswordRecovery");if(bl)bl.hidden=true;$("loginForm").hidden=false;delete window.SF_AUTH_USER;delete window.SF_ADMIN_SESSION;delete window.SF_DEMO_MODE;document.body.classList.remove("app-authenticated","sf-role-student");delete document.body.dataset.sfRole;$("loginScreen").hidden=false;$("sfSignOut").hidden=true;$("loginPassword").value="";$("loginStatus").textContent="Sessão encerrada."});
 let sfLoginInFlight=false;
 $("loginForm").addEventListener("submit",async e=>{e.preventDefault();if(sfLoginInFlight)return;sfLoginInFlight=true;const email=$("loginEmail").value.trim(),password=$("loginPassword").value;const submit=$("loginForm").querySelector('[type="submit"]');submit.disabled=true;submit.textContent="Validando acesso…";$("loginStatus").textContent="Verificando credenciais e permissões…";try{if(!window.SF_AUTH)throw new Error("O módulo de autenticação não foi carregado. Recarregue o aplicativo.");const account=await window.SF_AUTH.signIn(email,password);sfEnterAuthenticatedApp(account)}catch(error){$("loginStatus").textContent=(error?.message||"Não foi possível autenticar esta conta.")+(window.SF_AUTH?.isPasswordRecovery?.()?" Sua sessão de recuperação continua ativa: toque em \"Voltar para criar a nova senha\" para concluir a troca.":"");const bl=$("backToPasswordRecovery");if(bl)bl.hidden=!window.SF_AUTH?.isPasswordRecovery?.();toast("Acesso não autorizado ou configuração pendente.")}finally{sfLoginInFlight=false;submit.disabled=false;submit.textContent="Entrar no aplicativo"}});
 
 $("sfSignOut")?.addEventListener("click",async()=>{if(window.SF_AUTH_USER?.demo){window.SF_EXIT_DEMO?.();return}try{await window.SF_AUTH?.signOut()}catch(e){toast(e?.message || "Não foi possível encerrar a sessão online.")}});
-$("forgotPassword")?.addEventListener("click",async()=>{const email=$("loginEmail").value.trim();if(!email){$("loginStatus").textContent="Digite seu e-mail no campo acima e toque novamente em \"Esqueci minha senha\" para receber o link de recuperação.";$("loginEmail").focus();return}const button=$("forgotPassword");button.disabled=true;try{await window.SF_AUTH.resetPassword(email);$("loginStatus").textContent="Link de recuperação solicitado. Se a conta existir, ele chega no e-mail informado (confira também o spam). O link abre a tela para criar a nova senha."}catch(err){$("loginStatus").textContent=err?.message||"Não foi possível solicitar a recuperação."}finally{button.disabled=false}});
-$("showCreateAccount")?.addEventListener("click",()=>{$("loginForm").hidden=true;$("showCreateAccount").hidden=true;$("passwordRecoveryForm").hidden=true;$("createAccountForm").hidden=false;$("loginStatus").textContent="Crie sua conta gratuita de atleta. O perfil será criado automaticamente.";$("registerFullName").focus()});
-$("backToLogin")?.addEventListener("click",()=>{$("createAccountForm").hidden=true;$("passwordRecoveryForm").hidden=true;$("loginForm").hidden=false;$("showCreateAccount").hidden=false;$("loginStatus").textContent="Entre com seu e-mail e senha."});
+function sfShowForgotPassword(){$("loginForm").hidden=true;$("createAccountForm").hidden=true;$("passwordRecoveryForm").hidden=true;$("showCreateAccount").hidden=true;$("forgotPasswordForm").hidden=false;const status=$("forgotPasswordStatus");status.hidden=true;status.textContent="";if(!$("forgotEmail").value.trim())$("forgotEmail").value=$("loginEmail").value.trim();$("loginStatus").textContent="Recupere o acesso pelo link enviado ao seu e-mail.";setTimeout(()=>$("forgotEmail")?.focus(),60)}
+function sfShowLoginFromForgot(){$("forgotPasswordForm").hidden=true;$("createAccountForm").hidden=true;$("passwordRecoveryForm").hidden=true;$("loginForm").hidden=false;$("showCreateAccount").hidden=false;$("loginStatus").textContent="Entre com seu e-mail e senha."}
+$("forgotPassword")?.addEventListener("click",sfShowForgotPassword);
+$("forgotBackToLogin")?.addEventListener("click",sfShowLoginFromForgot);
+let sfForgotSubmitInFlight=false;
+$("forgotPasswordForm")?.addEventListener("submit",async e=>{e.preventDefault();if(sfForgotSubmitInFlight)return;const email=$("forgotEmail").value.trim(),status=$("forgotPasswordStatus"),submit=$("forgotSubmit");if(!email||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){status.hidden=false;status.textContent="Digite um e-mail válido para receber o link de recuperação.";$("forgotEmail").focus();return}sfForgotSubmitInFlight=true;submit.disabled=true;submit.textContent="Enviando link…";status.hidden=false;status.textContent="Enviando o link de recuperação…";try{if(!window.SF_AUTH)throw new Error("O módulo de autenticação não foi carregado. Recarregue o aplicativo.");await window.SF_AUTH.resetPassword(email);status.innerHTML="<b>Link solicitado.</b> Se a conta existir, o e-mail do Santa Força chega em instantes. Abra o link para digitar e confirmar a nova senha.<br><br>Se cair no spam ou lixo eletrônico, abra a mensagem, toque em <b>Não é spam</b> e adicione o remetente aos contatos para os próximos e-mails chegarem na caixa de entrada.";$("loginStatus").textContent="Confira seu e-mail para restaurar a senha."}catch(err){status.textContent=err?.message||"Não foi possível enviar o link agora. Confira o e-mail e a conexão e tente de novo."}finally{sfForgotSubmitInFlight=false;submit.disabled=false;submit.textContent="Enviar link para meu e-mail"}});
+$("showCreateAccount")?.addEventListener("click",()=>{$("loginForm").hidden=true;$("showCreateAccount").hidden=true;$("passwordRecoveryForm").hidden=true;$("forgotPasswordForm").hidden=true;$("createAccountForm").hidden=false;$("loginStatus").textContent="Crie sua conta gratuita de atleta. O perfil será criado automaticamente.";$("registerFullName").focus()});
+$("backToLogin")?.addEventListener("click",()=>{$("createAccountForm").hidden=true;$("passwordRecoveryForm").hidden=true;$("forgotPasswordForm").hidden=true;$("loginForm").hidden=false;$("showCreateAccount").hidden=false;$("loginStatus").textContent="Entre com seu e-mail e senha."});
 const registerBirthDateInput=$("registerBirthDate");registerBirthDateInput?.addEventListener("input",()=>{let digits=registerBirthDateInput.value.replace(/\D/g,"").slice(0,8);if(digits.length>4)digits=digits.slice(0,2)+"/"+digits.slice(2,4)+"/"+digits.slice(4);else if(digits.length>2)digits=digits.slice(0,2)+"/"+digits.slice(2);registerBirthDateInput.value=digits;});function sfRegisterBirthDateISO(){const value=$("registerBirthDate").value.trim();const match=value.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);if(!match)throw new Error("Digite a data de nascimento no formato DD/MM/AAAA.");const day=Number(match[1]),month=Number(match[2]),year=Number(match[3]);const date=new Date(Date.UTC(year,month-1,day));if(date.getUTCFullYear()!==year||date.getUTCMonth()!==month-1||date.getUTCDate()!==day||year<1900||date>Date.now())throw new Error("A data de nascimento informada é inválida.");return `${match[3]}-${match[2]}-${match[1]}`;}
 $("createAccountForm")?.addEventListener("submit",async e=>{e.preventDefault();const button=$("registerSubmit");button.disabled=true;button.textContent="Criando conta…";$("loginStatus").textContent="Enviando cadastro seguro…";try{const registeredEmail=$("registerEmail").value.trim();const result=await window.SF_AUTH.signUpAthlete({email:registeredEmail,password:$("registerPassword").value,fullName:$("registerFullName").value.trim(),nickname:$("registerNickname").value.trim(),birthDate:sfRegisterBirthDateISO(),contact:$("registerContact").value.trim()});$("loginStatus").textContent=result.message+" Você já pode voltar à tela de entrada.";$("createAccountForm").reset();$("createAccountForm").hidden=true;$("loginForm").hidden=false;$("showCreateAccount").hidden=false;$("loginEmail").value=registeredEmail}catch(err){$("loginStatus").textContent=err?.message||"Não foi possível criar a conta."}finally{button.disabled=false;button.textContent="Criar minha conta"}});
 // Recuperação de senha: formulário próprio com confirmação, na tela de
@@ -1363,7 +1381,7 @@ $("createAccountForm")?.addEventListener("submit",async e=>{e.preventDefault();c
 // e um login que falha preserva a recuperação (botão de volta aparece).
 function sfShowPasswordRecovery(){
  if(!(window.SF_AUTH?.isPasswordRecovery?.()||location.hash.includes("type=recovery")||new URLSearchParams(location.search).get("type")==="recovery"))return;
- $("loginForm").hidden=true;$("createAccountForm").hidden=true;$("showCreateAccount").hidden=true;
+ $("loginForm").hidden=true;$("createAccountForm").hidden=true;$("showCreateAccount").hidden=true;$("forgotPasswordForm").hidden=true;
  $("passwordRecoveryForm").hidden=false;
  $("loginStatus").textContent="Crie sua nova senha para concluir a recuperação.";
  // Orienta já na abertura quando o link não pode mais trocar a senha
@@ -1377,7 +1395,7 @@ function sfShowPasswordRecovery(){
  setTimeout(()=>$("recoveryNewPassword")?.focus(),60);
 }
 function sfShowLoginFromRecovery(){
- $("passwordRecoveryForm").hidden=true;$("createAccountForm").hidden=true;
+ $("passwordRecoveryForm").hidden=true;$("createAccountForm").hidden=true;$("forgotPasswordForm").hidden=true;
  $("loginForm").hidden=false;$("showCreateAccount").hidden=false;
  const bl=$("backToPasswordRecovery");if(bl)bl.hidden=!window.SF_AUTH?.isPasswordRecovery?.();
  $("loginStatus").textContent="Entre com seu e-mail e senha atual. Se preferir, volte para criar a nova senha pelo link de recuperação.";
@@ -1392,20 +1410,20 @@ $("passwordRecoveryForm")?.addEventListener("submit",async e=>{
  if(next.length<8){$("loginStatus").textContent="A nova senha precisa ter pelo menos 8 caracteres.";$("recoveryNewPassword").focus();return}
  if(next!==confirmation){$("loginStatus").textContent="A confirmação não é igual à nova senha. Digite a mesma senha nos dois campos.";$("recoveryConfirmPassword").focus();return}
  sfRecoverySubmitInFlight=true;
- const submit=$("recoverySubmit");submit.disabled=true;submit.textContent="Salvando nova senha…";
+ const submit=$("recoverySubmit");submit.disabled=true;submit.textContent="Restaurando senha…";
  $("loginStatus").textContent="Atualizando sua senha…";
  try{
   await window.SF_AUTH.updatePassword(next,confirmation);
   $("recoveryNewPassword").value="";$("recoveryConfirmPassword").value="";
   $("passwordRecoveryForm").hidden=true;$("loginForm").hidden=false;$("showCreateAccount").hidden=false;
   const bl=$("backToPasswordRecovery");if(bl)bl.hidden=true;
-  $("loginStatus").textContent="Senha atualizada. Faça login com a nova senha.";
-  toast("Senha atualizada. Faça login com a nova senha.");
+  $("loginStatus").textContent="Senha restaurada com sucesso. Faça login com a nova senha.";
+  toast("Senha restaurada com sucesso. Faça login com a nova senha.");
  }catch(err){
   // Formulário continua aberto e a sessão do link continua ativa:
   // corrigir e enviar de novo, sem recarregar e sem novo e-mail.
   $("loginStatus").textContent=err?.message||"Não foi possível atualizar a senha. Você pode tentar de novo sem recarregar a página.";
- }finally{sfRecoverySubmitInFlight=false;submit.disabled=false;submit.textContent="Salvar nova senha"}
+ }finally{sfRecoverySubmitInFlight=false;submit.disabled=false;submit.textContent="Restaurar senha"}
 });
 window.addEventListener("sf:password-recovery",()=>{sfShowPasswordRecovery()});
 window.addEventListener("load",()=>{sfShowPasswordRecovery()});
