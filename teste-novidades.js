@@ -370,10 +370,12 @@ async function main() {
     && workflow.includes('node teste-novidades.js'));
 
   const demo = read('demo.html');
-  ok('demo.html tem novidades de exemplo rotuladas, sem rede',
-    demo.includes('id="novidades"')
-    && demo.includes('EXEMPLOS DA DEMONSTRAÇÃO')
-    && demo.includes('Carteirinha (exemplo)')
+  ok('demo.html só redireciona, sem novidades/dados de exemplo nem rede',
+    demo.includes('url=./index.html')
+    && demo.includes("location.replace('./index.html')")
+    && !demo.includes('id="novidades"')
+    && !demo.includes('EXEMPLOS DA DEMONSTRAÇÃO')
+    && !demo.includes('Carteirinha (exemplo)')
     && !demo.includes('supabase.co/rest')
     && !demo.includes('fetch('));
 

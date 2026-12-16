@@ -42,7 +42,7 @@ Legenda da coluna **Situação**:
 | 16 | `MIGRACAO-CHECKUP-COMPLETO.sql` | ✅ aplicada em 15/12/2026 | Check-up consolidado (acesso do arquivado, placar atômico, lembrete vencido etc.). Canonicaliza políticas — nunca rodar sozinha nem por último. |
 | 17 | `MIGRACAO-APAGAR-ATLETA-ARQUIVADO.sql` | ✅ aplicada em 15/12/2026 | ADM apaga atleta **arquivado** (ficha + histórico; conta de login fica). Tem que vir **depois** do check-up: é ela que fecha a política de DELETE de `athletes`. |
 | 18 | `MIGRACAO-NOVIDADES.sql` | ✅ aplicada em 15/12/2026 | Carteirinha/QR, presença por QR, aniversariantes, patrocinadores, desafios. Depende do check-up e do apagar arquivado. |
-| 19 | `MIGRACAO-CORRECAO-CADASTRO-PROFILES-ID.sql` | ⏳ pendente de aplicar | Corrige cadastro: coluna legada `profiles.id` NOT NULL sem padrão derrubava todo cadastro novo (erro 23502). Aplicar no SQL Editor e marcar aqui a data. |
+| 19 | `MIGRACAO-CORRECAO-CADASTRO-PROFILES-ID.sql` | ✅ aplicada em 15/12/2026 | Corrige cadastro: coluna legada `profiles.id` NOT NULL sem padrão derrubava todo cadastro novo (erro 23502). Aplicada no Supabase em 15/12/2026 com sucesso (`profiles.id` com padrão `gen_random_uuid()`). |
 | — | `LIMPEZA-CHAT-FUTURO.sql` | ⛔ NÃO EXECUTAR | Roteiro opcional futuro, **todo comentado**, não aplicado. Ver aviso abaixo. |
 
 ## As três de 15/12/2026
