@@ -64,7 +64,11 @@
       user_banned: "Esta conta está bloqueada. Fale com a administração do projeto.",
       same_password: "A nova senha precisa ser diferente da senha atual.",
       session_not_found: "Sua sessão expirou. Entre novamente com e-mail e senha.",
-      refresh_token_not_found: "Sua sessão expirou. Entre novamente com e-mail e senha."
+      refresh_token_not_found: "Sua sessão expirou. Entre novamente com e-mail e senha.",
+      unexpected_failure: "O servidor recusou o cadastro por um erro interno ao criar seu perfil. Avise a administração do projeto para corrigir no servidor e tente de novo depois.",
+      "23502": "O servidor recusou o cadastro por um erro interno ao criar seu perfil. Avise a administração do projeto para corrigir no servidor e tente de novo depois.",
+      "23505": "Já existe uma conta com este e-mail. Entre com sua senha ou toque em \"Esqueci minha senha\".",
+      check_violation: "O projeto atingiu o limite de atletas ativos. Fale com a administração do projeto."
     };
     if (byCode[code]) return byCode[code];
     if (/invalid login credentials/i.test(message)) return byCode.invalid_credentials;
@@ -74,6 +78,8 @@
     if (/rate limit|too many requests|only request this after/i.test(message)) return byCode.over_email_send_rate_limit;
     if (/signups? not allowed|signup.*disabled/i.test(message)) return byCode.signup_disabled;
     if (/unable to validate email|invalid format|invalid email/i.test(message)) return byCode.email_address_invalid;
+    if (/capacidade do projeto atingida|limite máximo de .* atletas/i.test(message)) return byCode.check_violation;
+    if (/database error|error saving new user|null value in column/i.test(message)) return byCode.unexpected_failure;
     if (/failed to fetch|network|load failed|fetch failed/i.test(message)) {
       return "Sem conexão com o servidor agora. Verifique a internet e tente de novo.";
     }
@@ -895,7 +901,8 @@
   async function resetPassword(email) {
     const client = await getClient();
     const cleanEmail = String(email || "").trim().toLowerCase();
-    if (!cleanEmail) throw new Error("Informe o e-mail da conta.");
+    if (!cleanEmail) throw new Error("Digite seu e-mail no campo acima e toque novamente em \"Esqueci minha senha\".");
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) throw new Error("O e-mail informado parece inválido. Confira e tente de novo.");
     const redirectTo = authRedirectUrl();
     const options = redirectTo ? { redirectTo } : {};
     const { error } = await client.auth.resetPasswordForEmail(cleanEmail, options);

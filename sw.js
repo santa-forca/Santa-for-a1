@@ -29,7 +29,7 @@
 //    depois, via fetch); se o ./index.html falhar nas 3 tentativas, a
 //    instalação é abortada e o SW anterior continua servindo, em vez
 //    de ativar um shell sem a página principal.
-const CACHE_NAME = "santa-forca-shell-v336";
+const CACHE_NAME = "santa-forca-shell-v337";
 
 // Somente o shell realmente usado pelo site: index/demo (demonstração é só
 // do site; no app nativo o register-sw.js nem registra este SW), manifest,
@@ -54,7 +54,6 @@ const PRECACHE = [
   "./sf-cloud-app.js",
   "./sf-v224-repair.js",
   "./sf-demo.js",
-  "./demo.html",
   "./sf-controls.js",
   "./sf-avisos-ui.js",
   "./sf-novidades.js",
@@ -220,11 +219,9 @@ self.addEventListener("fetch", event => {
   const isNavigation = request.mode === "navigate" || request.destination === "document";
 
   if (isNavigation) {
-    // Chave canônica: raiz e index.html são a mesma cópia; demo.html tem a
-    // sua (nunca vira o app offline, nem o app vira a demonstração).
-    const isDemo = /\/demo\.html$/.test(url.pathname);
+    // Chave canônica: raiz e index.html são a mesma cópia.
     const isAppRoot = /(\/|\/index\.html)$/.test(url.pathname);
-    const cacheKey = isDemo ? "./demo.html" : isAppRoot ? "./index.html" : request.url;
+    const cacheKey = isAppRoot ? "./index.html" : request.url;
     event.respondWith((async () => {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), NAVIGATION_TIMEOUT_MS);
